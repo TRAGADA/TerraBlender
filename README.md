@@ -1,4 +1,4 @@
-# TerraBlender — Custom Blender 5.3 with 36 Native C++ Terrain & Shader Nodes
+# TerraBlender — Custom Blender 5.3 with 38 Native C++ Terrain & Shader Nodes
 
 ![TerraBlender Showcase](terra_demo_render.png)
 
@@ -10,27 +10,27 @@ Every node operates on a shared 2D heightfield & color engine (`node_geo_terra_c
 
 ## Key Features
 
-- **36 Native C++ Nodes** (35 Geometry Nodes under `Add > Terra` + 1 Shader Editor Node under `Add > Input > Terra Attributes`)
+- **38 Native C++ Nodes** (37 Geometry Nodes under `Add > Terra` + 1 Shader Editor Node under `Add > Input > Terra Attributes`)
 - **Up to 4096×4096 Resolution**: Automatic $O(1)$ regular lattice detection (`XMajor` / `YMajor`) preserving full vertex density and smooth normals, with seamless world-XY resampling for irregular meshes
 - **Positionable Primitives**: `Offset X` / `Offset Y` on terrain primitives so you can compose multiple mountains, volcanoes, craters, or islands before combining
 - **Physical Simulation & Water**: Coupled Shallow-Water + Lagrangian droplet hydraulic erosion (`Terra Erosion2`), conservative D8 talus relaxation (`Terra Thermal`), Priority-Flood + MFD rivers (`Terra Rivers`), unified `Terra Water` (sea/lake/basin fill, `Fluid Map`, Beer-Lambert depth absorption, foam, and **12 Water Color Presets**), Glen's Law glaciers (`Terra Glacier`), limestone dissolution (`Terra Karst`), snow avalanches, and coastal wave platforms
 - **Terra BiomeMap (32 Presets)**: Satellite-calibrated geological & sci-fi colorizer with 32 presets (Alpine x3, Desert x4, Canyon/Badlands x4, Volcanic x3, Forest/Taiga x4, Arctic/Glacial x3, Coastal/Karst x3, Planetary & Alien x8), multi-octave jitter, Schlick bias, and HSV grading
 - **Smart Scatter & Canopy Displace**: `Terra Scatter` (spatial hashing, `Exclude Mask`, automatic avoidance of rivers/water/fluid/snow, `Height/Slope Falloff`, `Random Density`, `Scale Mask`) + `Terra Canopy Displace` ("fake scatter" displacing dense forest canopies directly on the mesh following the exact same rules!)
-- **Native Shader Editor Node (`Terra Attributes`)**: Single node in Cycles & EEVEE exposing 14 `terra_*` outputs (`Color`, `Water Color`, `Height`, `Slope`, `Wear`, `Deposits`, `Flow`, `River`, `Fluid Map`, `Water Depth`, `Snow`, `Canopy`, `AO`, `Soil`) without needing 14 separate `Attribute` nodes
+- **Native Shader Editor Node (`Terra Attributes`)**: Single node in Cycles & EEVEE exposing 18 `terra_*` outputs (`Color`, `Water Color`, `Height`, `Slope`, `Wear`, `Deposits`, `Flow`, `River`, `Fluid Map`, `Water Depth`, `Snow`, `Canopy`, `AO`, `Soil`, `Landslide`, `Landslide Scar`, `Landslide Debris`, `Inflate`) without needing 18 separate `Attribute` nodes
 
 ---
 
-## Node Catalogue (36 Nodes)
+## Node Catalogue (38 Nodes)
 
 | Category | Nodes |
 | :--- | :--- |
-| **Primitives (9)** | `Terra Mountain`, `Terra Tectonic Plates`, `Terra Dunes`, `Terra Canyon`, `Terra Crater`, `Terra Volcano`, `Terra Island`, `Terra Voronoi`, `Terra fBm Noise` |
-| **Erosion & Water (8)** | `Terra Erosion2`, `Terra Thermal`, `Terra Rivers`, `Terra Water`, `Terra Snow`, `Terra Coast`, `Terra Glacier`, `Terra Karst` |
-| **LookDev & Color (5)** | `Terra Terrace`, `Terra Stratify`, `Terra Alluvium`, `Terra Fold`, `Terra BiomeMap` (32 presets) |
-| **Adjustments (4)** | `Terra Combine` (11 modes), `Terra Warp` (Vector / Curl / Directional), `Terra Swirl` (Rankine Vortex), `Terra Filter` (8 modes) |
-| **Derive & Masks (3)** | `Terra Slope & Altitude`, `Terra Curvature & Protrusion`, `Terra TextureBase & Soil` (Soil Creep + 12-Ray Horizon AO) |
-| **Scatter & Details (6)** | `Terra Rock Generator`, `Terra Tree Generator`, `Terra Bush & Grass`, `Terra Scatter`, `Terra Canopy Displace`, `Terra Micro Details` |
-| **Shader Editor (1)** | `Terra Attributes` (Cycles & EEVEE direct 14-socket attribute reader) |
+| **1. Create (Primitives) (9)** | `Terra Mountain`, `Terra Volcano`, `Terra Island`, `Terra Canyon`, `Terra Crater`, `Terra Dunes`, `Terra Tectonic Plates`, `Terra fBm Noise`, `Terra Voronoi` |
+| **2. Shape & Combine (9)** | `Terra Combine` (11 modes), `Terra Filter` (8 modes), `Terra Warp`, `Terra Swirl` (Rankine Vortex), `Terra Inflate` (Eikonal / Morphological), `Terra Terrace`, `Terra Stratify`, `Terra Fold`, `Terra Micro Details` |
+| **3. Erosion & Simulation (6)** | `Terra Erosion2`, `Terra Thermal`, `Terra Landslide` (Mohr-Coulomb Macro + Micro), `Terra Alluvium`, `Terra Glacier`, `Terra Karst` |
+| **4. Water & Snow (4)** | `Terra Water` (Fluid Map + 12 Water Presets), `Terra Rivers`, `Terra Coast`, `Terra Snow` |
+| **5. Masks & Color (4)** | `Terra BiomeMap` (32 presets), `Terra Slope & Altitude`, `Terra Curvature & Protrusion`, `Terra TextureBase & Soil` |
+| **6. Scatter & Foliage (5)** | `Terra Scatter`, `Terra Canopy Displace`, `Terra Tree Generator`, `Terra Bush & Grass`, `Terra Rock Generator` |
+| **Shader Editor (1)** | `Terra Attributes` (Cycles & EEVEE direct 18-socket attribute reader) |
 
 For full mathematical equations, node parameters, and outputs, see:
 - [`docs/TERRA_BLENDER_GUIDE.md`](docs/TERRA_BLENDER_GUIDE.md)

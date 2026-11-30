@@ -106,9 +106,9 @@ def test_shader_terra_attributes():
     nt = mat.node_tree
     bsdf = nt.nodes.get("Principled BSDF")
     ta = nt.nodes.new("ShaderNodeTerraAttributes")
-    assert len(ta.outputs) == 14, f"Expected 14 outputs, got {len(ta.outputs)}"
+    assert len(ta.outputs) == 18, f"Expected 18 outputs, got {len(ta.outputs)}"
     nt.links.new(ta.outputs["Color"], bsdf.inputs["Base Color"])
-    nt.links.new(ta.outputs["Slope"], bsdf.inputs["Roughness"])
+    nt.links.new(ta.outputs["Landslide"], bsdf.inputs["Roughness"])
     obj.data.materials.append(mat)
     # Assign material in GN so Cycles evaluates it
     sm = ng.nodes.new("GeometryNodeSetMaterial")
@@ -117,7 +117,34 @@ def test_shader_terra_attributes():
     ng.links.new(sm.outputs["Geometry"], out_node.inputs["Geometry"])
 
     eval_mesh(obj)
-    print("  [OK] ShaderNodeTerraAttributes verified (14 outputs wired to Principled BSDF)")
+    print("  [OK] ShaderNodeTerraAttributes verified (18 outputs wired to Principled BSDF)")
+
+
+def test_landslide_and_inflate():
+    print("[TEST 5] Terra Landslide (Macro + Micro) & Terra Inflate (Eikonal + Morph)...")
+    clear_scene()
+    obj, ng, out_node = create_gn_obj("LandslideInflate")
+    m = ng.nodes.new("GeometryNodeTerraMountain")
+    m.inputs["Resolution X"].default_value = 96
+    m.inputs["Resolution Y"].default_value = 96
+    m.inputs["Height"].default_value = 4.0
+
+    ls = ng.nodes.new("GeometryNodeTerraLandslide")
+    ls.inputs["Critical Angle"].default_value = 0.45
+    ls.inputs["Micro Debris"].default_value = 0.6
+
+    inf = ng.nodes.new("GeometryNodeTerraInflate")
+    inf.inputs["Mode"].default_value = "Eikonal (Normal)"
+    inf.inputs["Amount"].default_value = 0.25
+
+    ng.links.new(m.outputs["Geometry"], ls.inputs["Geometry"])
+    ng.links.new(ls.outputs["Geometry"], inf.inputs["Geometry"])
+    ng.links.new(inf.outputs["Geometry"], out_node.inputs["Geometry"])
+
+    me = eval_mesh(obj)
+    for attr in ("terra_landslide_scar", "terra_landslide_debris", "terra_landslide", "terra_inflate"):
+        assert attr in me.attributes, f"Missing {attr}"
+    print("  [OK] Terra Landslide & Terra Inflate verified (all 4 attributes present)")
 
 
 if __name__ == "__main__":
@@ -128,6 +155,7 @@ if __name__ == "__main__":
     test_terra_water()
     test_canopy_displace()
     test_shader_terra_attributes()
+    test_landslide_and_inflate()
     print("=" * 70)
     print("ALL V4 TESTS PASSED 100%!")
     print("=" * 70)
