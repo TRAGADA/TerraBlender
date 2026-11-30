@@ -1,8 +1,8 @@
-# TerraBlender — Custom Blender 5.3 with 33 Native C++ Terrain Geometry Nodes
+# TerraBlender — Custom Blender 5.3 with 36 Native C++ Terrain & Shader Nodes
 
 ![TerraBlender Showcase](terra_showcase_render.png)
 
-**TerraBlender** is a custom C++ fork of **Blender 5.3** that brings a high-performance procedural terrain generation, physical erosion, biome colorization, and intelligent scattering engine directly into **Geometry Nodes** (`Add > Terra`).
+**TerraBlender** is a custom C++ fork of **Blender 5.3** that brings a high-performance procedural terrain generation, physical erosion, water/fluid simulation, biome colorization, and intelligent scattering engine directly into **Geometry Nodes** (`Add > Terra`) and the **Shader Editor** (`Add > Input > Terra Attributes`).
 
 Every node operates on a shared 2D heightfield & color engine (`node_geo_terra_common.hh/cc`) with multithreaded C++ execution (`parallel_for`), isotropic $3\times 3$ Horn stencils, Catmull-Rom bicubic resampling, Nyquist-band-limited analytical noise, and universal `Field` outputs.
 
@@ -10,26 +10,27 @@ Every node operates on a shared 2D heightfield & color engine (`node_geo_terra_c
 
 ## Key Features
 
-- **33 Native C++ Geometry Nodes** organized into 6 categories under `Add > Terra`
+- **36 Native C++ Nodes** (35 Geometry Nodes under `Add > Terra` + 1 Shader Editor Node under `Add > Input > Terra Attributes`)
 - **Up to 4096×4096 Resolution**: Automatic $O(1)$ regular lattice detection (`XMajor` / `YMajor`) preserving full vertex density and smooth normals, with seamless world-XY resampling for irregular meshes
 - **Positionable Primitives**: `Offset X` / `Offset Y` on terrain primitives so you can compose multiple mountains, volcanoes, craters, or islands before combining
-- **Physical Simulation Solvers**: Coupled Shallow-Water + Lagrangian droplet hydraulic erosion (`Terra Erosion2`), conservative D8 talus relaxation (`Terra Thermal`), Priority-Flood + MFD rivers (`Terra Rivers`), Glen's Law glaciers with U-valley carving (`Terra Glacier`), limestone dissolution (`Terra Karst`), snow avalanches, and coastal wave platforms
-- **Terra BiomeMap**: Satellite-calibrated geological colorizer with 12 physical biomes (Alpine, Arid Desert, Canyon Sandstone, Volcanic Basalt, Boreal Taiga, Tropical Rainforest, Arctic Tundra, Badlands Clay, Coastal Karst, Glacial Ice, Mars Regolith, Lunar Highlands), multi-octave jitter, Schlick bias, and HSV grading
-- **Smart Terrain Scatter**: Spatial-hashing minimum spacing, `Exclude Mask`, automatic avoidance of rivers/water/shore/snow (`terra_river`, `terra_water`, `terra_snow`), `Height/Slope Falloff`, `Random Density`, `Scale Mask`, and `Join Terrain`
-- **Automatic Shader Editor Attributes**: All generated meshes expose `terra_*` point attributes directly usable in Cycles and EEVEE via the `Attribute` node
+- **Physical Simulation & Water**: Coupled Shallow-Water + Lagrangian droplet hydraulic erosion (`Terra Erosion2`), conservative D8 talus relaxation (`Terra Thermal`), Priority-Flood + MFD rivers (`Terra Rivers`), unified `Terra Water` (sea/lake/basin fill, `Fluid Map`, Beer-Lambert depth absorption, foam, and **12 Water Color Presets**), Glen's Law glaciers (`Terra Glacier`), limestone dissolution (`Terra Karst`), snow avalanches, and coastal wave platforms
+- **Terra BiomeMap (32 Presets)**: Satellite-calibrated geological & sci-fi colorizer with 32 presets (Alpine x3, Desert x4, Canyon/Badlands x4, Volcanic x3, Forest/Taiga x4, Arctic/Glacial x3, Coastal/Karst x3, Planetary & Alien x8), multi-octave jitter, Schlick bias, and HSV grading
+- **Smart Scatter & Canopy Displace**: `Terra Scatter` (spatial hashing, `Exclude Mask`, automatic avoidance of rivers/water/fluid/snow, `Height/Slope Falloff`, `Random Density`, `Scale Mask`) + `Terra Canopy Displace` ("fake scatter" displacing dense forest canopies directly on the mesh following the exact same rules!)
+- **Native Shader Editor Node (`Terra Attributes`)**: Single node in Cycles & EEVEE exposing 14 `terra_*` outputs (`Color`, `Water Color`, `Height`, `Slope`, `Wear`, `Deposits`, `Flow`, `River`, `Fluid Map`, `Water Depth`, `Snow`, `Canopy`, `AO`, `Soil`) without needing 14 separate `Attribute` nodes
 
 ---
 
-## Node Catalogue (33 Nodes)
+## Node Catalogue (36 Nodes)
 
 | Category | Nodes |
 | :--- | :--- |
 | **Primitives (9)** | `Terra Mountain`, `Terra Tectonic Plates`, `Terra Dunes`, `Terra Canyon`, `Terra Crater`, `Terra Volcano`, `Terra Island`, `Terra Voronoi`, `Terra fBm Noise` |
-| **Erosion & Physics (7)** | `Terra Erosion2`, `Terra Thermal`, `Terra Rivers`, `Terra Snow`, `Terra Coast`, `Terra Glacier`, `Terra Karst` |
-| **LookDev & Color (5)** | `Terra Terrace`, `Terra Stratify`, `Terra Alluvium`, `Terra Fold`, `Terra BiomeMap` |
+| **Erosion & Water (8)** | `Terra Erosion2`, `Terra Thermal`, `Terra Rivers`, `Terra Water`, `Terra Snow`, `Terra Coast`, `Terra Glacier`, `Terra Karst` |
+| **LookDev & Color (5)** | `Terra Terrace`, `Terra Stratify`, `Terra Alluvium`, `Terra Fold`, `Terra BiomeMap` (32 presets) |
 | **Adjustments (4)** | `Terra Combine` (11 modes), `Terra Warp` (Vector / Curl / Directional), `Terra Swirl` (Rankine Vortex), `Terra Filter` (8 modes) |
 | **Derive & Masks (3)** | `Terra Slope & Altitude`, `Terra Curvature & Protrusion`, `Terra TextureBase & Soil` (Soil Creep + 12-Ray Horizon AO) |
-| **Scatter & Details (5)** | `Terra Rock Generator`, `Terra Tree Generator`, `Terra Bush & Grass`, `Terra Scatter`, `Terra Micro Details` |
+| **Scatter & Details (6)** | `Terra Rock Generator`, `Terra Tree Generator`, `Terra Bush & Grass`, `Terra Scatter`, `Terra Canopy Displace`, `Terra Micro Details` |
+| **Shader Editor (1)** | `Terra Attributes` (Cycles & EEVEE direct 14-socket attribute reader) |
 
 For full mathematical equations, node parameters, and outputs, see:
 - [`docs/TERRA_BLENDER_GUIDE.md`](docs/TERRA_BLENDER_GUIDE.md)
@@ -50,9 +51,9 @@ Plug an `Attribute` node in the Shader Editor using any of these `Point` domain 
 
 ## Building from Patch & Running Tests
 
-1. Clone Blender 5.3 (`1496fcf636a`) and apply [`patches/terra-v3.0.patch`](patches/terra-v3.0.patch):
+1. Clone Blender 5.3 (`1496fcf636a`) and apply [`patches/terra-v4.0.patch`](patches/terra-v4.0.patch):
    ```bash
-   git apply patches/terra-v3.0.patch
+   git apply patches/terra-v4.0.patch
    ```
 2. Build Blender (`ninja install` via `build_v2.bat` on Windows).
 3. Run the automated verification suites:
@@ -60,5 +61,6 @@ Plug an `Attribute` node in the Shader Editor using any of these `Point` domain 
    .\build_windows_x64_vc17_Release\bin\blender.exe --background --factory-startup --python .\tests\verify_terra_nodes.py
    .\build_windows_x64_vc17_Release\bin\blender.exe --background --factory-startup --python .\tests\verify_terra_v2.py
    .\build_windows_x64_vc17_Release\bin\blender.exe --background --factory-startup --python .\tests\verify_terra_v3.py
+   .\build_windows_x64_vc17_Release\bin\blender.exe --background --factory-startup --python .\tests\verify_terra_v4.py
    ```
 4. Open [`Terra_Showcase_Terrain.blend`](Terra_Showcase_Terrain.blend) to explore the full node graph and Cycles render setup.
