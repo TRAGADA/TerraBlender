@@ -51,9 +51,9 @@ Plug an `Attribute` node in the Shader Editor using any of these `Point` domain 
 
 ## Building from Patch & Running Tests
 
-1. Clone Blender 5.3 (`1496fcf636a`) and apply [`patches/terra-v4.0.patch`](patches/terra-v4.0.patch):
+1. Clone Blender 5.3 (`1496fcf636a`) and apply [`patches/terra-v5.0.patch`](patches/terra-v5.0.patch):
    ```bash
-   git apply patches/terra-v4.0.patch
+   git apply patches/terra-v5.0.patch
    ```
 2. Build Blender (`ninja install` via `build_v2.bat` on Windows).
 3. Run the automated verification suites:
