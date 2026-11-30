@@ -1,0 +1,8 @@
+# Blender source fork (own git repo, branch gaea-terrain) and its libs
+/blender/
+# Build output
+/build_windows_*/
+# Blender autosave / backup
+*.blend1
+*.blend2
+__pycache__/
