@@ -1,6 +1,6 @@
 # TerraBlender — Custom Blender 5.3 with 36 Native C++ Terrain & Shader Nodes
 
-![TerraBlender Showcase](terra_showcase_render.png)
+![TerraBlender Showcase](terra_demo_render.png)
 
 **TerraBlender** is a custom C++ fork of **Blender 5.3** that brings a high-performance procedural terrain generation, physical erosion, water/fluid simulation, biome colorization, and intelligent scattering engine directly into **Geometry Nodes** (`Add > Terra`) and the **Shader Editor** (`Add > Input > Terra Attributes`).
 
