@@ -147,6 +147,55 @@ def test_landslide_and_inflate():
     print("  [OK] Terra Landslide & Terra Inflate verified (all 4 attributes present)")
 
 
+def test_erosion2_stability():
+    print("[TEST 6] Terra Erosion2 Numerical Stability (All 3 Solvers + Stress Test)...")
+    import math
+    for solver, iters, strength, dc, talus, spike_cells_lim in [
+        ("Hybrid Coupled (Terra2)", 60, 1.0, 0.65, 0.35, 2.2),
+        ("Fluvial Droplets", 60, 1.0, 0.65, 0.35, 2.5),
+        ("Shallow-Water Sheet", 60, 1.0, 0.65, 0.35, 2.2),
+        ("Hybrid Coupled (Terra2)", 80, 3.0, 2.0, 0.0, 4.5),
+        ("Fluvial Droplets", 80, 3.0, 2.0, 0.0, 4.5),
+        ("Shallow-Water Sheet", 80, 3.0, 2.0, 0.0, 4.5),
+    ]:
+        clear_scene()
+        obj, ng, out_node = create_gn_obj("ErosionStability")
+        res = 128
+        cell_size = 10.0 / float(res - 1)
+        m = ng.nodes.new("GeometryNodeTerraMountain")
+        m.inputs["Resolution X"].default_value = res
+        m.inputs["Resolution Y"].default_value = res
+        e = ng.nodes.new("GeometryNodeTerraErosion")
+        e.inputs["Solver"].default_value = solver
+        e.inputs["Iterations"].default_value = iters
+        e.inputs["Strength"].default_value = strength
+        e.inputs["Downcutting"].default_value = dc
+        e.inputs["Bank Talus"].default_value = talus
+        ng.links.new(m.outputs["Geometry"], e.inputs["Geometry"])
+        ng.links.new(e.outputs["Geometry"], out_node.inputs["Geometry"])
+
+        me = eval_mesh(obj)
+        n = len(me.vertices)
+        assert n == res * res, f"Expected {res*res} verts, got {n}"
+        coords = [0.0] * (n * 3)
+        me.vertices.foreach_get("co", coords)
+        zs = coords[2::3]
+        assert all(math.isfinite(z) for z in zs), f"Non-finite Z in {solver}!"
+        z_min, z_max = min(zs), max(zs)
+        assert -1.0 <= z_min and z_max <= 4.0, f"Runaway Z in {solver}: [{z_min}, {z_max}]"
+        max_spike = 0.0
+        for ix in range(1, res - 1):
+            base = ix * res
+            for iy in range(1, res - 1):
+                avg = 0.25 * (zs[base - res + iy] + zs[base + res + iy] + zs[base + iy - 1] + zs[base + iy + 1])
+                d = abs(zs[base + iy] - avg)
+                if d > max_spike:
+                    max_spike = d
+        spike_lim = spike_cells_lim * cell_size
+        assert max_spike <= spike_lim, f"Spike {max_spike:.4f} > {spike_lim:.4f} in {solver} (str={strength}, dc={dc})"
+    print("  [OK] Terra Erosion2 stability verified across all 3 solvers + extreme stress")
+
+
 if __name__ == "__main__":
     print("=" * 70)
     print("TERRA BLENDER 5.3 — V4 VERIFICATION SUITE")
@@ -156,6 +205,7 @@ if __name__ == "__main__":
     test_canopy_displace()
     test_shader_terra_attributes()
     test_landslide_and_inflate()
+    test_erosion2_stability()
     print("=" * 70)
     print("ALL V4 TESTS PASSED 100%!")
     print("=" * 70)
