@@ -1,0 +1,1953 @@
+diff --git a/intern/cycles/blender/shader.cpp b/intern/cycles/blender/shader.cpp
+index a0be64e0a85..4479496c3d8 100644
+--- a/intern/cycles/blender/shader.cpp
++++ b/intern/cycles/blender/shader.cpp
+@@ -1125,6 +1125,9 @@ static ShaderNode *add_node(Scene *scene,
+     get_tex_mapping(sky, &b_texture_mapping);
+     node = sky;
+   }
++  else if (b_node.is_type("ShaderNodeTexTerraSky"_ustr)) {
++    node = graph->create_node<TerraSkyTextureNode>();
++  }
+   else if (b_node.is_type("ShaderNodeTexIES"_ustr)) {
+     const auto &storage = *static_cast<blender::NodeShaderTexIES *>(b_node.storage);
+     IESLightNode *ies = graph->create_node<IESLightNode>();
+diff --git a/intern/cycles/kernel/CMakeLists.txt b/intern/cycles/kernel/CMakeLists.txt
+index 7d803ea19fc..75f8f42ae43 100644
+--- a/intern/cycles/kernel/CMakeLists.txt
++++ b/intern/cycles/kernel/CMakeLists.txt
+@@ -101,6 +101,7 @@ set(SRC_KERNEL_SVM_HEADERS
+   svm/sepcomb_color.h
+   svm/sepcomb_vector.h
+   svm/sky.h
++  svm/terra_sky.h
+   svm/tex_coord.h
+   svm/fractal_noise.h
+   svm/types.h
+diff --git a/intern/cycles/kernel/svm/node_types.h b/intern/cycles/kernel/svm/node_types.h
+index bb145314d38..14b95d0f245 100644
+--- a/intern/cycles/kernel/svm/node_types.h
++++ b/intern/cycles/kernel/svm/node_types.h
+@@ -834,6 +834,78 @@ struct SVMNodeTexSkyNishitaData {
+ static_assert(alignof(SVMNodeTexSkyNishitaData) <= alignof(uint));
+ static_assert(sizeof(SVMNodeTexSkyNishitaData) % sizeof(uint) == 0);
+ 
++/* NODE_TEX_TERRA_SKY */
++struct SVMNodeTexTerraSky {
++  SVMStackOffset dir_offset;
++  SVMStackOffset coverage_offset;
++  SVMStackOffset density_offset;
++  SVMStackOffset base_alt_offset;
++  SVMStackOffset top_alt_offset;
++  SVMStackOffset cloud_type_offset;
++  SVMStackOffset anvil_offset;
++  SVMStackOffset scale_offset;
++  SVMStackOffset billow_offset;
++  SVMStackOffset erosion_offset;
++  SVMStackOffset cirrus_cov_offset;
++  SVMStackOffset cirrus_dens_offset;
++  SVMStackOffset cirrus_alt_offset;
++  SVMStackOffset silver_lining_offset;
++  SVMStackOffset multi_scatter_offset;
++  SVMStackOffset ambient_lift_offset;
++  SVMStackOffset aerial_persp_offset;
++  SVMStackOffset wind_offset_offset;
++  SVMStackOffset wind_shear_offset;
++  SVMStackOffset seed_offset;
++  SVMStackOffset ray_steps_offset;
++  SVMStackOffset out_color_offset;
++  SVMStackOffset out_mask_offset;
++  SVMStackOffset out_sky_offset;
++};
++static_assert(alignof(SVMNodeTexTerraSky) <= alignof(uint));
++static_assert(sizeof(SVMNodeTexTerraSky) % sizeof(uint) == 0);
++
++/* Terra Sky data: follows SVMNodeTexTerraSky header. */
++struct SVMNodeTexTerraSkyData {
++  float pixel_bottom_x;
++  float pixel_bottom_y;
++  float pixel_bottom_z;
++  float pixel_top_x;
++  float pixel_top_y;
++  float pixel_top_z;
++  float sun_elevation;
++  float sun_rotation;
++  float angular_diameter;
++  float sun_intensity;
++  float earth_intersection_angle;
++  float altitude;
++  float aerosol_density;
++  uint texture_id;
++  float coverage;
++  float density;
++  float base_alt;
++  float top_alt;
++  float cloud_type;
++  float anvil;
++  float scale;
++  float billow;
++  float erosion;
++  float cirrus_cov;
++  float cirrus_dens;
++  float cirrus_alt;
++  float silver_lining;
++  float multi_scatter;
++  float ambient_lift;
++  float aerial_persp;
++  float wind_offset_x;
++  float wind_offset_y;
++  float wind_offset_z;
++  float wind_shear;
++  float seed;
++  float ray_steps;
++};
++static_assert(alignof(SVMNodeTexTerraSkyData) <= alignof(uint));
++static_assert(sizeof(SVMNodeTexTerraSkyData) % sizeof(uint) == 0);
++
+ /* NODE_RGB_RAMP
+  * Only covers the fixed header; variable-length table data follows. */
+ struct SVMNodeRGBRamp {
+diff --git a/intern/cycles/kernel/svm/node_types_template.h b/intern/cycles/kernel/svm/node_types_template.h
+index fe2ea3e89bd..0a4ed6201ae 100644
+--- a/intern/cycles/kernel/svm/node_types_template.h
++++ b/intern/cycles/kernel/svm/node_types_template.h
+@@ -65,6 +65,7 @@ SHADER_NODE_TYPE(NODE_MIN_MAX)
+ SHADER_NODE_TYPE(NODE_CAMERA)
+ SHADER_NODE_TYPE_DERIVATIVE(NODE_TEX_ENVIRONMENT)
+ SHADER_NODE_TYPE(NODE_TEX_SKY)
++SHADER_NODE_TYPE(NODE_TEX_TERRA_SKY)
+ SHADER_NODE_TYPE(NODE_TEX_GRADIENT)
+ SHADER_NODE_TYPE(NODE_TEX_VORONOI)
+ SHADER_NODE_TYPE(NODE_TEX_GABOR)
+diff --git a/intern/cycles/kernel/svm/svm.h b/intern/cycles/kernel/svm/svm.h
+index 9fd2fcf1682..1bf9ed971ea 100644
+--- a/intern/cycles/kernel/svm/svm.h
++++ b/intern/cycles/kernel/svm/svm.h
+@@ -70,6 +70,7 @@
+ #include "kernel/svm/sepcomb_color.h"
+ #include "kernel/svm/sepcomb_vector.h"
+ #include "kernel/svm/sky.h"
++#include "kernel/svm/terra_sky.h"
+ #include "kernel/svm/tex_coord.h"
+ #include "kernel/svm/value.h"
+ #include "kernel/svm/vector_rotate.h"
+@@ -491,6 +492,12 @@ ccl_device void svm_eval_nodes(KernelGlobals kg,
+         offset = svm_node_tex_sky(kg, sd, path_flag, stack, node, offset);
+       }
+       break;
++      SVM_CASE(NODE_TEX_TERRA_SKY)
++      {
++        const ccl_global auto &node = svm_node_get<SVMNodeTexTerraSky>(kg, &offset);
++        offset = svm_node_tex_terra_sky(kg, sd, path_flag, stack, node, offset);
++      }
++      break;
+       SVM_CASE(NODE_TEX_GRADIENT)
+       svm_node_tex_gradient(stack, svm_node_get<SVMNodeTexGradient>(kg, &offset));
+       break;
+diff --git a/intern/cycles/kernel/svm/terra_sky.h b/intern/cycles/kernel/svm/terra_sky.h
+new file mode 100644
+index 00000000000..b70c6353db0
+--- /dev/null
++++ b/intern/cycles/kernel/svm/terra_sky.h
+@@ -0,0 +1,556 @@
++/* SPDX-FileCopyrightText: 2026 Blender Authors
++ *
++ * SPDX-License-Identifier: Apache-2.0 */
++
++#pragma once
++
++#include "kernel/image.h"
++
++#include "kernel/svm/node_types.h"
++#include "kernel/svm/types.h"
++#include "kernel/svm/util.h"
++
++#include "kernel/util/colorspace.h"
++#include "kernel/util/differential.h"
++
++#include "util/color.h"
++#include "util/defines.h"
++
++CCL_NAMESPACE_BEGIN
++
++/* ============================================================================
++ * Terra Sky — All-in-one Physical Atmosphere & 3D-Projected Volumetric Clouds
++ * ============================================================================ */
++
++ccl_device_inline float terra_hash31(float3 p)
++{
++  p = make_float3(fractf(p.x * 0.1031f), fractf(p.y * 0.1030f), fractf(p.z * 0.0973f));
++  const float d = dot(p, make_float3(p.y + 33.33f, p.z + 33.33f, p.x + 33.33f));
++  p += make_float3(d, d, d);
++  return fractf((p.x + p.y) * p.z);
++}
++
++ccl_device_inline float3 terra_hash33(float3 p)
++{
++  p = make_float3(fractf(p.x * 0.1031f), fractf(p.y * 0.1030f), fractf(p.z * 0.0973f));
++  const float d = dot(p, make_float3(p.y + 33.33f, p.x + 33.33f, p.z + 33.33f));
++  p += make_float3(d, d, d);
++  return make_float3(
++      fractf((p.x + p.y) * p.z), fractf((p.x + p.z) * p.y), fractf((p.y + p.z) * p.x));
++}
++
++ccl_device_inline float terra_smoothstep(float e0, float e1, float x)
++{
++  const float t = clamp((x - e0) / max(1e-6f, e1 - e0), 0.0f, 1.0f);
++  return t * t * (3.0f - 2.0f * t);
++}
++
++ccl_device_inline float terra_remap(float v, float lo, float hi, float nlo, float nhi)
++{
++  return nlo + (v - lo) * (nhi - nlo) / max(1e-6f, hi - lo);
++}
++
++/* Fast 3D value-gradient noise in [0, 1]. */
++ccl_device_inline float terra_noise3d(float3 p)
++{
++  const float3 i = make_float3(floorf(p.x), floorf(p.y), floorf(p.z));
++  const float3 f = p - i;
++  const float3 u = f * f * (make_float3(3.0f, 3.0f, 3.0f) - 2.0f * f);
++
++  const float n000 = terra_hash31(i + make_float3(0.0f, 0.0f, 0.0f));
++  const float n100 = terra_hash31(i + make_float3(1.0f, 0.0f, 0.0f));
++  const float n010 = terra_hash31(i + make_float3(0.0f, 1.0f, 0.0f));
++  const float n110 = terra_hash31(i + make_float3(1.0f, 1.0f, 0.0f));
++  const float n001 = terra_hash31(i + make_float3(0.0f, 0.0f, 1.0f));
++  const float n101 = terra_hash31(i + make_float3(1.0f, 0.0f, 1.0f));
++  const float n011 = terra_hash31(i + make_float3(0.0f, 1.0f, 1.0f));
++  const float n111 = terra_hash31(i + make_float3(1.0f, 1.0f, 1.0f));
++
++  const float nx00 = mix(n000, n100, u.x);
++  const float nx10 = mix(n010, n110, u.x);
++  const float nx01 = mix(n001, n101, u.x);
++  const float nx11 = mix(n011, n111, u.x);
++  const float nxy0 = mix(nx00, nx10, u.y);
++  const float nxy1 = mix(nx01, nx11, u.y);
++  return mix(nxy0, nxy1, u.z);
++}
++
++ccl_device_inline float terra_fbm3d(float3 p, int octaves)
++{
++  float sum = 0.0f;
++  float amp = 0.5f;
++  float norm = 0.0f;
++  for (int i = 0; i < octaves; ++i) {
++    sum += amp * terra_noise3d(p);
++    norm += amp;
++    p = p * 2.03f + make_float3(17.1f, 31.7f, 11.3f);
++    amp *= 0.52f;
++  }
++  return sum / norm;
++}
++
++/* Inverted 3D Worley billow noise in [0, 1] (1 = billow center, 0 = cell edge). */
++ccl_device_inline float terra_worley3d(float3 p)
++{
++  const float3 i = make_float3(floorf(p.x), floorf(p.y), floorf(p.z));
++  const float3 f = p - i;
++  float min_d2 = 8.0f;
++  for (int z = -1; z <= 1; ++z) {
++    for (int y = -1; y <= 1; ++y) {
++      for (int x = -1; x <= 1; ++x) {
++        const float3 g = make_float3(float(x), float(y), float(z));
++        const float3 o = terra_hash33(i + g);
++        const float3 r = g + o - f;
++        const float d2 = dot(r, r);
++        min_d2 = min(min_d2, d2);
++      }
++    }
++  }
++  return clamp(1.0f - sqrtf(min_d2), 0.0f, 1.0f);
++}
++
++/* Cancellation-free spherical altitude z = |O + t*d| - R_E. */
++ccl_device_inline float terra_spherical_altitude(float z_cam, float3 d, float t, float R_E)
++{
++  const float u = z_cam + t * d.z;
++  const float v2 = t * t * (d.x * d.x + d.y * d.y);
++  const float num = u * (2.0f * R_E + u) + v2;
++  const float ru = R_E + u;
++  const float r = sqrtf(ru * ru + v2);
++  return num / (r + R_E);
++}
++
++/* Cancellation-free ray-sphere intersection from O = (0, 0, R_E + z_cam). */
++ccl_device_inline bool terra_ray_sphere_shell(
++    float z_cam, float dz, float shell_alt, float R_E, ccl_private float &t0, ccl_private float &t1)
++{
++  const float r0 = R_E + z_cam;
++  const float R = R_E + shell_alt;
++  const float b = r0 * dz;
++  const float c = (z_cam - shell_alt) * (r0 + R);
++  const float disc = b * b - c;
++  if (disc < 0.0f) {
++    return false;
++  }
++  const float s = sqrtf(disc);
++  t0 = -b - s;
++  t1 = -b + s;
++  return true;
++}
++
++/* Dual-lobe Henyey-Greenstein phase function (forward silver-lining + back-scatter). */
++ccl_device_inline float terra_phase_hg(float cos_theta, float g)
++{
++  const float g2 = g * g;
++  const float denom = 1.0f + g2 - 2.0f * g * cos_theta;
++  return (1.0f - g2) / (4.0f * M_PI_F * powf(max(denom, 1e-4f), 1.5f));
++}
++
++ccl_device_inline float terra_phase_dual_hg(float cos_theta, float g_fwd)
++{
++  const float fwd = terra_phase_hg(cos_theta, g_fwd);
++  const float back = terra_phase_hg(cos_theta, -0.30f);
++  return mix(fwd, back, 0.22f);
++}
++
++/* Nubis 3D Perlin-Worley + Height Profile + Anvil + Altitude Erosion density field. */
++ccl_device float terra_sample_cloud_density(float3 world_pos,
++                                            float h,
++                                            float coverage,
++                                            float cloud_type,
++                                            float anvil,
++                                            float inv_scale,
++                                            float billow,
++                                            float erosion,
++                                            float wind_shear,
++                                            float3 wind_offset,
++                                            float seed,
++                                            bool cheap_sample)
++{
++  if (h <= 0.001f || h >= 0.999f || coverage <= 0.001f) {
++    return 0.0f;
++  }
++
++  /* Wind advection & vertical wind shear tilt */
++  const float3 seed_vec = make_float3(seed * 13.7f, seed * 29.3f, seed * 7.1f);
++  const float3 p = world_pos + wind_offset + make_float3(h * wind_shear, h * wind_shear * 0.35f, 0.0f);
++
++  /* 2D macro weather map (cloud clustering + local top variation) */
++  const float3 w_pos = make_float3(p.x * inv_scale * 0.32f, p.y * inv_scale * 0.32f, seed * 0.73f);
++  const float weather_a = terra_fbm3d(w_pos, 3);
++  const float weather_b = terra_noise3d(w_pos * 2.15f + make_float3(5.2f, 9.7f, 0.0f));
++  const float weather = clamp(mix(weather_a, weather_b, 0.32f), 0.0f, 1.0f);
++
++  /* Local coverage modulated by macro weather */
++  const float local_cov = clamp(terra_remap(weather, 1.0f - coverage * 1.15f, 1.0f, 0.0f, 1.0f), 0.0f, 1.0f);
++  if (local_cov <= 0.001f) {
++    return 0.0f;
++  }
++
++  /* Vertical profile G(h; tau) & Tropopause Anvil (exact TerraAtmo DNA) */
++  const float base_end = mix(0.12f, 0.05f, cloud_type);
++  const float top_start = mix(0.58f, 0.86f, cloud_type) * mix(0.65f, 1.0f, local_cov);
++  const float top_end = clamp(mix(0.88f, 1.00f, cloud_type) * mix(0.75f, 1.05f, local_cov), top_start + 0.05f, 1.0f);
++
++  const float bottom_ramp = terra_smoothstep(0.0f, base_end, h);
++  const float top_ramp = 1.0f - terra_smoothstep(top_start, top_end, h);
++  const float profile_g = bottom_ramp * top_ramp;
++
++  const float anvil_band = anvil * terra_smoothstep(0.68f, 0.85f, h) * (1.0f - terra_smoothstep(0.93f, 1.0f, h));
++  const float envelope = clamp(profile_g + anvil_band * 0.85f, 0.0f, 1.0f);
++  if (envelope <= 0.001f) {
++    return 0.0f;
++  }
++
++  /* Base 3D Perlin-Worley convective shape with organic domain turbulence */
++  const float3 sp0 = p * (inv_scale * 1.65f) + seed_vec;
++  const float3 warp = make_float3(terra_noise3d(sp0 * 1.4f) - 0.5f,
++                                  terra_noise3d(sp0 * 1.4f + make_float3(19.3f, 7.1f, 3.7f)) - 0.5f,
++                                  terra_noise3d(sp0 * 1.4f + make_float3(5.9f, 23.1f, 11.4f)) - 0.5f);
++  const float3 sp = sp0 + warp * 0.45f;
++
++  const float perlin = terra_fbm3d(sp, cheap_sample ? 3 : 4);
++  float shape = perlin;
++  if (billow > 0.01f) {
++    const float w0 = terra_worley3d(sp * 1.25f);
++    const float w1 = cheap_sample ? w0 : terra_worley3d(sp * 2.65f);
++    const float w2 = cheap_sample ? w1 : terra_worley3d(sp * 5.20f);
++    const float worley_fbm = 0.58f * w0 + 0.28f * w1 + 0.14f * w2;
++    const float pw = clamp(terra_remap(perlin, -(1.0f - worley_fbm) * 0.65f, 1.0f, 0.0f, 1.0f), 0.0f, 1.0f);
++    shape = mix(perlin, 0.42f * pw + 0.58f * worley_fbm, billow);
++  }
++
++  /* Convective column tapering for cumulonimbus (narrower turret, wider anvil) */
++  const float trunk_taper = mix(1.0f, mix(0.86f, 0.72f, terra_smoothstep(0.15f, 0.65f, h)), cloud_type * anvil);
++  const float cov_eff = clamp(local_cov * trunk_taper + anvil_band * 0.48f, 0.0f, 0.98f);
++  const float cov_thresh = 1.0f - cov_eff;
++  float base_density = clamp(terra_remap(shape * envelope, cov_thresh * 0.68f, 1.0f, 0.0f, 1.0f), 0.0f, 1.0f);
++  if (base_density <= 0.001f) {
++    return 0.0f;
++  }
++
++  /* High-frequency multi-octave cauliflower detail erosion */
++  if (!cheap_sample && erosion > 0.01f) {
++    const float3 dp = p * (inv_scale * 6.8f) + seed_vec * 1.7f + warp * 1.1f;
++    const float d_w0 = terra_worley3d(dp);
++    const float d_w1 = terra_worley3d(dp * 2.15f);
++    const float d_n = terra_noise3d(dp * 4.3f);
++    const float detail = 0.52f * d_w0 + 0.30f * d_w1 + 0.18f * d_n;
++    /* Wispy bottom -> crisp cauliflower top */
++    const float detail_mod = mix(1.0f - detail, detail, terra_smoothstep(0.12f, 0.68f, h));
++    const float erode_amt = erosion * 0.68f * (1.0f - base_density * 0.42f);
++    base_density = clamp(terra_remap(base_density, detail_mod * erode_amt, 1.0f, 0.0f, 1.0f), 0.0f, 1.0f);
++  }
++
++  /* Natural LCL base softening */
++  const float height_density = mix(0.38f, 1.0f, terra_smoothstep(0.0f, 0.22f, h));
++  return base_density * height_density;
++}
++
++ccl_device_inline float3 terra_sample_sky_lut(
++    KernelGlobals kg, ccl_private ShaderData *sd, uint texture_id, float dir_elevation, float azimuth, float sun_rotation)
++{
++  const float x = fractf((-azimuth - M_PI_2_F + sun_rotation) * M_1_2PI_F);
++  const float y = copysignf(sqrtf(fabsf(dir_elevation) * M_2_PI_F), dir_elevation) * 0.5f + 0.5f;
++  const float3 xyz = make_float3(
++      kernel_image_interp(kg, sd, texture_id, dual2(make_float2(x, y)), IMAGE_MISSING_RGBA));
++  return xyz_to_rgb_clamped(kg, xyz);
++}
++
++ccl_device_noinline int svm_node_tex_terra_sky(KernelGlobals kg,
++                                               ccl_private ShaderData *sd,
++                                               const uint32_t path_flag,
++                                               ccl_private float *ccl_restrict stack,
++                                               const ccl_global SVMNodeTexTerraSky &ccl_restrict node,
++                                               int offset)
++{
++  const ccl_global SVMNodeTexTerraSkyData &data =
++      *reinterpret_cast<const ccl_global SVMNodeTexTerraSkyData *>(
++          &kernel_data_fetch(svm_nodes, offset));
++  offset += sizeof(SVMNodeTexTerraSkyData) / sizeof(uint);
++
++  float3 dir = stack_load_float3(stack, node.dir_offset);
++  const float dir_len = len(dir);
++  dir = (dir_len > 1e-6f) ? (dir / dir_len) : make_float3(0.0f, 0.0f, 1.0f);
++
++  /* Load dynamic inputs (stack or defaults) */
++  const float coverage = clamp(stack_load_float_default(stack, node.coverage_offset, data.coverage), 0.0f, 1.0f);
++  const float density_mult = max(0.0f, stack_load_float_default(stack, node.density_offset, data.density));
++  const float base_alt = max(50.0f, stack_load_float_default(stack, node.base_alt_offset, data.base_alt));
++  const float top_alt = max(base_alt + 100.0f, stack_load_float_default(stack, node.top_alt_offset, data.top_alt));
++  const float cloud_type = clamp(stack_load_float_default(stack, node.cloud_type_offset, data.cloud_type), 0.0f, 1.0f);
++  const float anvil = clamp(stack_load_float_default(stack, node.anvil_offset, data.anvil), 0.0f, 1.0f);
++  const float scale = max(200.0f, stack_load_float_default(stack, node.scale_offset, data.scale));
++  const float billow = clamp(stack_load_float_default(stack, node.billow_offset, data.billow), 0.0f, 1.0f);
++  const float erosion = clamp(stack_load_float_default(stack, node.erosion_offset, data.erosion), 0.0f, 1.0f);
++  const float cirrus_cov = clamp(stack_load_float_default(stack, node.cirrus_cov_offset, data.cirrus_cov), 0.0f, 1.0f);
++  const float cirrus_dens = max(0.0f, stack_load_float_default(stack, node.cirrus_dens_offset, data.cirrus_dens));
++  const float cirrus_alt = max(top_alt + 500.0f, stack_load_float_default(stack, node.cirrus_alt_offset, data.cirrus_alt));
++  const float silver_lining = clamp(stack_load_float_default(stack, node.silver_lining_offset, data.silver_lining), 0.0f, 0.95f);
++  const float multi_scatter = max(0.0f, stack_load_float_default(stack, node.multi_scatter_offset, data.multi_scatter));
++  const float ambient_lift = max(0.0f, stack_load_float_default(stack, node.ambient_lift_offset, data.ambient_lift));
++  const float aerial_persp = clamp(stack_load_float_default(stack, node.aerial_persp_offset, data.aerial_persp), 0.0f, 1.0f);
++  const float3 wind_offset = stack_valid(node.wind_offset_offset) ?
++                                 stack_load_float3(stack, node.wind_offset_offset) :
++                                 make_float3(data.wind_offset_x, data.wind_offset_y, data.wind_offset_z);
++  const float wind_shear = stack_load_float_default(stack, node.wind_shear_offset, data.wind_shear);
++  const float seed = stack_load_float_default(stack, node.seed_offset, data.seed);
++  const int ray_steps = int(clamp(stack_load_float_default(stack, node.ray_steps_offset, data.ray_steps), 8.0f, 96.0f));
++
++  /* Physical Sky & Sun evaluation from precomputed MULTIPLE_SCATTERING LUT */
++  const float sun_elevation = data.sun_elevation;
++  const float sun_rotation = data.sun_rotation;
++  const float angular_diameter = data.angular_diameter;
++  const float sun_intensity = data.sun_intensity;
++  const float earth_intersection_angle = data.earth_intersection_angle;
++  const float z_cam = data.altitude;
++  const float aerosol_density = data.aerosol_density;
++
++  const float2 spherical = direction_to_spherical(dir);
++  const float dir_elevation = M_PI_2_F - spherical.x;
++  const float cos_e = cosf(sun_elevation);
++  const float3 sun_dir = make_float3(-cos_e * sinf(sun_rotation), cos_e * cosf(sun_rotation), sinf(sun_elevation));
++
++  const float3 sky_rgb = terra_sample_sky_lut(
++      kg, sd, data.texture_id, dir_elevation, spherical.y, sun_rotation);
++
++  /* Sun disc radiance */
++  const float3 pixel_bottom = make_float3(data.pixel_bottom_x, data.pixel_bottom_y, data.pixel_bottom_z);
++  const float3 pixel_top = make_float3(data.pixel_top_x, data.pixel_top_y, data.pixel_top_z);
++  float3 sun_disc_rgb = zero_float3();
++  const float sun_dir_angle = precise_angle(dir, sun_dir);
++  const float half_angular = angular_diameter * 0.5f;
++  if (angular_diameter > 0.0f && sun_intensity > 0.0f && sun_dir_angle < half_angular &&
++      dir_elevation > earth_intersection_angle &&
++      !((path_flag & PATH_RAY_IMPORTANCE_BAKE) && kernel_data.background.use_sun_guiding))
++  {
++    const float y = ((dir_elevation - sun_elevation) / angular_diameter) + 0.5f;
++    const float limb = 1.0f - 0.6f * (1.0f - sqrtf(max(0.0f, 1.0f - sqr(sun_dir_angle / half_angular))));
++    const float3 disc_xyz = mix(pixel_bottom, pixel_top, y) * sun_intensity * limb;
++    sun_disc_rgb = xyz_to_rgb_clamped(kg, disc_xyz);
++  }
++
++  const float3 sky_only = sky_rgb + sun_disc_rgb;
++
++  /* Physical solar irradiance E_sun = L_disc * Omega_sun (in exact sky LUT units!) */
++  const float omega_sun = M_2PI_F * (1.0f - cosf(max(half_angular, 0.00025f)));
++  const float sun_vis = terra_smoothstep(-0.06f, 0.04f, sun_elevation);
++  const float3 sun_irrad = xyz_to_rgb_clamped(kg, 0.5f * (pixel_bottom + pixel_top)) *
++                           (omega_sun * max(sun_intensity, 0.0f) * sun_vis);
++
++  /* Zenith & horizon sky dome ambient colors */
++  const float3 zenith_rgb = terra_sample_sky_lut(kg, sd, data.texture_id, 1.35f, spherical.y, sun_rotation);
++  const float3 horizon_rgb = terra_sample_sky_lut(kg, sd, data.texture_id, 0.06f, spherical.y, sun_rotation);
++
++  float3 cloud_rad = zero_float3();
++  float T = 1.0f;
++
++  constexpr float R_E = 6371000.0f;
++  constexpr float MAX_MARCH_DIST = 140000.0f;
++  const float inv_scale = 1.0f / scale;
++  const float cos_theta = dot(dir, sun_dir);
++
++  /* ==========================================================================
++   * 1. Cumulus / Stratocumulus / Cumulonimbus Planetary Shell Raymarching
++   * ========================================================================== */
++  if (coverage > 0.001f && density_mult > 0.001f && dir_elevation > earth_intersection_angle) {
++    float tb0 = 0.0f, tb1 = 0.0f, tt0 = 0.0f, tt1 = 0.0f;
++    const bool hit_base = terra_ray_sphere_shell(z_cam, dir.z, base_alt, R_E, tb0, tb1);
++    const bool hit_top = terra_ray_sphere_shell(z_cam, dir.z, top_alt, R_E, tt0, tt1);
++
++    float t_start = -1.0f;
++    float t_end = -1.0f;
++    if (z_cam < base_alt) {
++      if (hit_base && hit_top && tb1 > 0.0f && tt1 > tb1) {
++        t_start = tb1;
++        t_end = tt1;
++      }
++    }
++    else if (z_cam <= top_alt) {
++      t_start = 0.0f;
++      if (hit_base && tb0 > 0.0f) {
++        t_end = tb0;
++      }
++      else if (hit_top && tt1 > 0.0f) {
++        t_end = tt1;
++      }
++    }
++    else {
++      if (hit_top && tt0 > 0.0f) {
++        t_start = tt0;
++        t_end = (hit_base && tb0 > tt0) ? tb0 : tt1;
++      }
++    }
++
++    if (t_end > t_start && t_start < MAX_MARCH_DIST) {
++      t_end = min(t_end, MAX_MARCH_DIST);
++      const float march_len = t_end - t_start;
++      const float thickness = max(100.0f, top_alt - base_alt);
++      const float inv_thickness = 1.0f / thickness;
++      const float sigma_scale = 0.042f * density_mult;
++
++      /* Adaptive step count: faster during background MIS importance map bake, full quality for rays */
++      const int steps = (path_flag & PATH_RAY_IMPORTANCE_BAKE) ? max(12, ray_steps / 2) : ray_steps;
++      const float dt = march_len / float(steps);
++
++      /* Deterministic ray jitter to eliminate volumetric slicing/banding */
++      const float jitter = terra_hash31(dir * 4096.0f + make_float3(seed, seed * 1.7f, 0.37f));
++      float t = t_start + jitter * dt;
++
++      /* Precompute dual-lobe phase octaves for Schneider/Oz multi-scattering */
++      const float p0 = terra_phase_dual_hg(cos_theta, silver_lining);
++      const float p1 = terra_phase_dual_hg(cos_theta, silver_lining * 0.55f);
++      const float p2 = terra_phase_dual_hg(cos_theta, silver_lining * 0.25f);
++      const float p3 = 1.0f / (4.0f * M_PI_F);
++
++      float t_weighted = 0.0f;
++      float w_sum = 0.0f;
++
++      for (int i = 0; i < steps; ++i) {
++        if (T < 0.005f) {
++          break;
++        }
++        const float z = terra_spherical_altitude(z_cam, dir, t, R_E);
++        const float h = (z - base_alt) * inv_thickness;
++        if (h > 0.001f && h < 0.999f) {
++          const float3 pos = make_float3(t * dir.x, t * dir.y, z);
++          const float rho = terra_sample_cloud_density(pos,
++                                                       h,
++                                                       coverage,
++                                                       cloud_type,
++                                                       anvil,
++                                                       inv_scale,
++                                                       billow,
++                                                       erosion,
++                                                       wind_shear,
++                                                       wind_offset,
++                                                       seed,
++                                                       false);
++          if (rho > 0.001f) {
++            const float sigma_t = rho * sigma_scale;
++
++            /* 6-step exponential light march toward the Sun (sculpted 3D self-shadowing) */
++            float tau_sun = 0.0f;
++            float l_dist = thickness * 0.038f;
++            for (int j = 0; j < 6; ++j) {
++              const float3 lpos = pos + sun_dir * l_dist;
++              const float lh = (lpos.z - base_alt) * inv_thickness;
++              if (lh > 0.001f && lh < 0.999f) {
++                const float lrho = terra_sample_cloud_density(lpos,
++                                                              lh,
++                                                              coverage,
++                                                              cloud_type,
++                                                              anvil,
++                                                              inv_scale,
++                                                              billow,
++                                                              erosion,
++                                                              wind_shear,
++                                                              wind_offset,
++                                                              seed,
++                                                              true);
++                tau_sun += lrho * sigma_scale * l_dist * 1.15f;
++              }
++              l_dist *= 1.82f;
++            }
++
++            /* Schneider / Oz multi-octave multiple scattering + Beer-Powder */
++            const float ms = multi_scatter;
++            const float e0 = expf(-tau_sun) * p0;
++            const float e1 = expf(-tau_sun * 0.36f) * p1 * (0.42f * ms);
++            const float e2 = expf(-tau_sun * 0.13f) * p2 * (0.20f * ms);
++            const float e3 = expf(-tau_sun * 0.045f) * p3 * (0.09f * ms);
++            const float powder = mix(1.0f, 1.0f - expf(-tau_sun * 2.4f), 0.35f * (1.0f - max(0.0f, cos_theta)));
++            const float3 L_sun = sun_irrad * ((e0 + e1 + e2 + e3) * powder * 2.6f);
++
++            /* Height & depth-dependent sky-dome indirect ambient (sculpted dark bellies, bright tops) */
++            const float amb_ao = expf(-rho * 1.35f * (1.0f - h * 0.65f));
++            const float amb_h = mix(0.22f, 1.0f, terra_smoothstep(0.0f, 0.88f, h));
++            const float3 amb_col = mix(horizon_rgb * 0.55f, zenith_rgb * 1.15f, h);
++            const float3 L_amb = amb_col * (amb_h * amb_ao * ambient_lift * 0.46f);
++
++            const float3 L_step = L_sun + L_amb;
++            const float T_step = expf(-sigma_t * dt);
++            const float alpha_step = 1.0f - T_step;
++
++            cloud_rad += T * L_step * alpha_step;
++            t_weighted += T * alpha_step * t;
++            w_sum += T * alpha_step;
++            T *= T_step;
++          }
++        }
++        t += dt;
++      }
++
++      /* Horizon fade & physical aerial perspective (Rayleigh+Mie haze) */
++      if (w_sum > 1e-5f) {
++        const float t_avg = t_weighted / w_sum;
++        const float horizon_fade = 1.0f - terra_smoothstep(MAX_MARCH_DIST * 0.55f, MAX_MARCH_DIST, t_avg);
++        const float opacity = (1.0f - T) * horizon_fade;
++        if (opacity > 1e-5f) {
++          const float haze_dist = 85000.0f / max(0.25f, aerosol_density);
++          const float haze = aerial_persp * (1.0f - expf(-t_avg / haze_dist));
++          const float3 cloud_col = cloud_rad / max(1e-5f, 1.0f - T);
++          const float3 hazed_col = mix(cloud_col, sky_rgb, haze);
++          cloud_rad = hazed_col * opacity;
++          T = 1.0f - opacity;
++        }
++        else {
++          cloud_rad = zero_float3();
++          T = 1.0f;
++        }
++      }
++    }
++  }
++
++  /* ==========================================================================
++   * 2. High-Altitude Fibrous Ice Cirrus Shell (single analytical intersection)
++   * ========================================================================== */
++  if (cirrus_cov > 0.001f && cirrus_dens > 0.001f && T > 0.01f && dir_elevation > 0.01f) {
++    float tc0 = 0.0f, tc1 = 0.0f;
++    if (terra_ray_sphere_shell(z_cam, dir.z, cirrus_alt, R_E, tc0, tc1)) {
++      const float tc = (z_cam < cirrus_alt) ? tc1 : tc0;
++      if (tc > 0.0f && tc < 220000.0f) {
++        const float3 cpos = make_float3(tc * dir.x, tc * dir.y, 0.0f) + wind_offset * 1.4f;
++        const float c_inv = 1.0f / max(6000.0f, scale * 2.2f);
++        /* Curl-advected anisotropic mares' tails */
++        const float3 cp0 = make_float3(cpos.x * c_inv, cpos.y * c_inv, seed * 0.37f + 4.1f);
++        const float wx = terra_fbm3d(cp0, 3) - 0.5f;
++        const float wy = terra_fbm3d(cp0 + make_float3(11.3f, 7.1f, 0.0f), 3) - 0.5f;
++        const float3 cp = make_float3(
++            (cpos.x * c_inv * 0.45f) + wx * 1.35f, (cpos.y * c_inv * 2.4f) + wy * 0.85f, seed * 0.51f);
++        const float c_macro = terra_fbm3d(cp0 * 0.55f, 3);
++        const float c_fil = terra_fbm3d(cp * 2.8f, 4);
++        const float c_shape = clamp(terra_remap(c_macro * c_fil, 0.36f - cirrus_cov * 0.28f, 0.58f, 0.0f, 1.0f), 0.0f, 1.0f);
++        const float c_fade = 1.0f - terra_smoothstep(90000.0f, 220000.0f, tc);
++        const float c_tau = c_shape * c_shape * cirrus_dens * 0.85f * c_fade;
++        if (c_tau > 0.001f) {
++          const float c_alpha = 1.0f - expf(-c_tau);
++          const float c_phase = terra_phase_dual_hg(cos_theta, 0.72f);
++          const float3 c_lit = sun_irrad * (c_phase * 2.6f) + zenith_rgb * (ambient_lift * 0.55f);
++          const float c_haze = aerial_persp * (1.0f - expf(-tc / (120000.0f / max(0.25f, aerosol_density))));
++          const float3 c_col = mix(c_lit, sky_rgb, c_haze * 0.75f);
++          cloud_rad += T * c_col * c_alpha;
++          T *= (1.0f - c_alpha);
++        }
++      }
++    }
++  }
++
++  /* Composite clouds over physical sky + cloud-occluded solar disc */
++  const float3 final_rgb = cloud_rad + sky_rgb * T + sun_disc_rgb * T;
++  const float cloud_mask = clamp(1.0f - T, 0.0f, 1.0f);
++
++  if (stack_valid(node.out_color_offset)) {
++    stack_store_float3(stack, node.out_color_offset, final_rgb);
++  }
++  if (stack_valid(node.out_mask_offset)) {
++    stack_store_float(stack, node.out_mask_offset, cloud_mask);
++  }
++  if (stack_valid(node.out_sky_offset)) {
++    stack_store_float3(stack, node.out_sky_offset, sky_only);
++  }
++
++  return offset;
++}
++
++CCL_NAMESPACE_END
+diff --git a/intern/cycles/scene/shader_nodes.cpp b/intern/cycles/scene/shader_nodes.cpp
+index 5a73284c573..9352383dbe8 100644
+--- a/intern/cycles/scene/shader_nodes.cpp
++++ b/intern/cycles/scene/shader_nodes.cpp
+@@ -1125,6 +1125,192 @@ void SkyTextureNode::compile(OSLCompiler &compiler)
+   compiler.add(this, "node_sky_texture");
+ }
+ 
++/* Terra Sky */
++
++NODE_DEFINE(TerraSkyTextureNode)
++{
++  NodeType *type = NodeType::add("terra_sky_texture", create, NodeType::SHADER);
++  TEXTURE_MAPPING_DEFINE(TerraSkyTextureNode);
++
++  SOCKET_IN_POINT(vector, "Vector", zero_float3(), SocketType::LINK_TEXTURE_GENERATED);
++  SOCKET_IN_FLOAT(sun_elevation, "Sun Elevation", 22.0f * M_PI_F / 180.0f);
++  SOCKET_IN_FLOAT(sun_rotation, "Sun Rotation", 35.0f * M_PI_F / 180.0f);
++  SOCKET_IN_FLOAT(sun_intensity, "Sun Intensity", 1.0f);
++  SOCKET_IN_FLOAT(sun_size, "Sun Size", 0.545f * M_PI_F / 180.0f);
++  SOCKET_IN_FLOAT(altitude, "Altitude", 100.0f);
++  SOCKET_IN_FLOAT(air_density, "Air Density", 1.0f);
++  SOCKET_IN_FLOAT(aerosol_density, "Aerosol Density", 1.0f);
++  SOCKET_IN_FLOAT(ozone_density, "Ozone Density", 1.0f);
++
++  SOCKET_IN_FLOAT(coverage, "Coverage", 0.48f);
++  SOCKET_IN_FLOAT(density, "Density", 1.0f);
++  SOCKET_IN_FLOAT(base_altitude, "Base Altitude", 1400.0f);
++  SOCKET_IN_FLOAT(top_altitude, "Top Altitude", 4200.0f);
++  SOCKET_IN_FLOAT(cloud_type, "Cloud Type", 0.55f);
++  SOCKET_IN_FLOAT(anvil, "Anvil", 0.0f);
++  SOCKET_IN_FLOAT(scale, "Scale", 4500.0f);
++  SOCKET_IN_FLOAT(billow, "Billow", 0.80f);
++  SOCKET_IN_FLOAT(erosion, "Erosion", 0.38f);
++
++  SOCKET_IN_FLOAT(cirrus_coverage, "Cirrus Coverage", 0.25f);
++  SOCKET_IN_FLOAT(cirrus_density, "Cirrus Density", 0.35f);
++  SOCKET_IN_FLOAT(cirrus_altitude, "Cirrus Altitude", 9500.0f);
++
++  SOCKET_IN_FLOAT(silver_lining, "Silver Lining", 0.82f);
++  SOCKET_IN_FLOAT(multi_scatter, "Multi-Scatter", 1.0f);
++  SOCKET_IN_FLOAT(ambient_lift, "Ambient Lift", 1.0f);
++  SOCKET_IN_FLOAT(aerial_perspective, "Aerial Perspective", 1.0f);
++
++  SOCKET_IN_VECTOR(wind_offset, "Wind Offset", zero_float3());
++  SOCKET_IN_FLOAT(wind_shear, "Wind Shear", 350.0f);
++  SOCKET_IN_FLOAT(seed, "Seed", 0.0f);
++  SOCKET_IN_FLOAT(ray_steps, "Ray Steps", 36.0f);
++
++  SOCKET_OUT_COLOR(color, "Color");
++  SOCKET_OUT_FLOAT(cloud_mask, "Cloud Mask");
++  SOCKET_OUT_COLOR(sky_only, "Sky Only");
++
++  return type;
++}
++
++TerraSkyTextureNode::TerraSkyTextureNode() : TextureNode(get_node_type()) {}
++
++void TerraSkyTextureNode::simplify_settings(Scene * /*scene*/)
++{
++  float new_sun_elevation = fmodf(sun_elevation, M_2PI_F);
++  if (fabsf(new_sun_elevation) >= M_PI_F) {
++    new_sun_elevation -= copysignf(2.0f, new_sun_elevation) * M_PI_F;
++  }
++  if (new_sun_elevation >= M_PI_2_F || new_sun_elevation <= -M_PI_2_F) {
++    new_sun_elevation = copysignf(M_PI_F, new_sun_elevation) - new_sun_elevation;
++    sun_rotation += M_PI_F;
++  }
++
++  float new_sun_rotation = fmodf(sun_rotation, M_2PI_F);
++  if (new_sun_rotation < 0.0f) {
++    new_sun_rotation += M_2PI_F;
++  }
++  new_sun_rotation = M_2PI_F - new_sun_rotation;
++
++  sun_elevation = new_sun_elevation;
++  sun_rotation = new_sun_rotation;
++
++  if (is_modified()) {
++    handle.clear();
++  }
++}
++
++void TerraSkyTextureNode::compile(SVMCompiler &compiler)
++{
++  ShaderInput *vector_in = input("Vector");
++  SunSky sunsky = {};
++  const float safe_sun_size = fmaxf(sun_size, 0.0005f);
++  const float safe_alt = fmaxf(0.0f, altitude);
++  const float safe_air = fmaxf(0.0f, air_density);
++  const float safe_aero = fmaxf(0.0f, aerosol_density);
++  const float safe_ozone = fmaxf(0.0f, ozone_density);
++
++  sky_texture_precompute_nishita(&sunsky,
++                                 true,
++                                 sun_intensity > 0.0f,
++                                 safe_sun_size,
++                                 sun_intensity,
++                                 sun_elevation,
++                                 sun_rotation,
++                                 safe_alt,
++                                 safe_air,
++                                 safe_aero,
++                                 safe_ozone);
++
++  ImageManager *image_manager = compiler.scene->image_manager.get();
++  ImageParams impar;
++  impar.interpolation = INTERPOLATION_LINEAR;
++  impar.extension = EXTENSION_EXTEND;
++
++  if (handle.empty()) {
++    unique_ptr<SkyLoader> loader = make_unique<SkyLoader>(
++        true, sun_elevation, safe_alt, safe_air, safe_aero, safe_ozone);
++    handle = image_manager->add_image(std::move(loader), impar);
++  }
++
++  const SVMStackOffset vector_offset = tex_mapping.compile_begin(compiler, vector_in, nullptr);
++
++  compiler.add_node(this,
++                    NODE_TEX_TERRA_SKY,
++                    SVMNodeTexTerraSky{
++                        .dir_offset = vector_offset,
++                        .coverage_offset = compiler.input_link("Coverage"),
++                        .density_offset = compiler.input_link("Density"),
++                        .base_alt_offset = compiler.input_link("Base Altitude"),
++                        .top_alt_offset = compiler.input_link("Top Altitude"),
++                        .cloud_type_offset = compiler.input_link("Cloud Type"),
++                        .anvil_offset = compiler.input_link("Anvil"),
++                        .scale_offset = compiler.input_link("Scale"),
++                        .billow_offset = compiler.input_link("Billow"),
++                        .erosion_offset = compiler.input_link("Erosion"),
++                        .cirrus_cov_offset = compiler.input_link("Cirrus Coverage"),
++                        .cirrus_dens_offset = compiler.input_link("Cirrus Density"),
++                        .cirrus_alt_offset = compiler.input_link("Cirrus Altitude"),
++                        .silver_lining_offset = compiler.input_link("Silver Lining"),
++                        .multi_scatter_offset = compiler.input_link("Multi-Scatter"),
++                        .ambient_lift_offset = compiler.input_link("Ambient Lift"),
++                        .aerial_persp_offset = compiler.input_link("Aerial Perspective"),
++                        .wind_offset_offset = compiler.input_link("Wind Offset"),
++                        .wind_shear_offset = compiler.input_link("Wind Shear"),
++                        .seed_offset = compiler.input_link("Seed"),
++                        .ray_steps_offset = compiler.input_link("Ray Steps"),
++                        .out_color_offset = compiler.output("Color"),
++                        .out_mask_offset = compiler.output("Cloud Mask"),
++                        .out_sky_offset = compiler.output("Sky Only"),
++                    });
++
++  compiler.add_node_data(SVMNodeTexTerraSkyData{
++      .pixel_bottom_x = sunsky.nishita_data[0],
++      .pixel_bottom_y = sunsky.nishita_data[1],
++      .pixel_bottom_z = sunsky.nishita_data[2],
++      .pixel_top_x = sunsky.nishita_data[3],
++      .pixel_top_y = sunsky.nishita_data[4],
++      .pixel_top_z = sunsky.nishita_data[5],
++      .sun_elevation = sunsky.nishita_data[6],
++      .sun_rotation = sunsky.nishita_data[7],
++      .angular_diameter = sunsky.nishita_data[8],
++      .sun_intensity = sunsky.nishita_data[9],
++      .earth_intersection_angle = sunsky.nishita_data[10],
++      .altitude = safe_alt,
++      .aerosol_density = safe_aero,
++      .texture_id = uint(handle.kernel_id()),
++      .coverage = coverage,
++      .density = density,
++      .base_alt = base_altitude,
++      .top_alt = top_altitude,
++      .cloud_type = cloud_type,
++      .anvil = anvil,
++      .scale = scale,
++      .billow = billow,
++      .erosion = erosion,
++      .cirrus_cov = cirrus_coverage,
++      .cirrus_dens = cirrus_density,
++      .cirrus_alt = cirrus_altitude,
++      .silver_lining = silver_lining,
++      .multi_scatter = multi_scatter,
++      .ambient_lift = ambient_lift,
++      .aerial_persp = aerial_perspective,
++      .wind_offset_x = wind_offset.x,
++      .wind_offset_y = wind_offset.y,
++      .wind_offset_z = wind_offset.z,
++      .wind_shear = wind_shear,
++      .seed = seed,
++      .ray_steps = ray_steps,
++  });
++
++  tex_mapping.compile_end(compiler, vector_in, vector_offset);
++}
++
++void TerraSkyTextureNode::compile(OSLCompiler & /*compiler*/)
++{
++  /* Terra Sky currently compiles via Cycles SVM (CPU/GPU). */
++}
++
+ /* Gradient Texture */
+ 
+ NODE_DEFINE(GradientTextureNode)
+diff --git a/intern/cycles/scene/shader_nodes.h b/intern/cycles/scene/shader_nodes.h
+index 7fc2f140118..795d0e599d2 100644
+--- a/intern/cycles/scene/shader_nodes.h
++++ b/intern/cycles/scene/shader_nodes.h
+@@ -210,6 +210,45 @@ class SkyTextureNode : public TextureNode {
+   float get_sun_average_radiance();
+ };
+ 
++class TerraSkyTextureNode : public TextureNode {
++ public:
++  SHADER_NODE_CLASS(TerraSkyTextureNode)
++
++  NODE_SOCKET_API(float3, vector)
++  NODE_SOCKET_API(float, sun_elevation)
++  NODE_SOCKET_API(float, sun_rotation)
++  NODE_SOCKET_API(float, sun_intensity)
++  NODE_SOCKET_API(float, sun_size)
++  NODE_SOCKET_API(float, altitude)
++  NODE_SOCKET_API(float, air_density)
++  NODE_SOCKET_API(float, aerosol_density)
++  NODE_SOCKET_API(float, ozone_density)
++  NODE_SOCKET_API(float, coverage)
++  NODE_SOCKET_API(float, density)
++  NODE_SOCKET_API(float, base_altitude)
++  NODE_SOCKET_API(float, top_altitude)
++  NODE_SOCKET_API(float, cloud_type)
++  NODE_SOCKET_API(float, anvil)
++  NODE_SOCKET_API(float, scale)
++  NODE_SOCKET_API(float, billow)
++  NODE_SOCKET_API(float, erosion)
++  NODE_SOCKET_API(float, cirrus_coverage)
++  NODE_SOCKET_API(float, cirrus_density)
++  NODE_SOCKET_API(float, cirrus_altitude)
++  NODE_SOCKET_API(float, silver_lining)
++  NODE_SOCKET_API(float, multi_scatter)
++  NODE_SOCKET_API(float, ambient_lift)
++  NODE_SOCKET_API(float, aerial_perspective)
++  NODE_SOCKET_API(float3, wind_offset)
++  NODE_SOCKET_API(float, wind_shear)
++  NODE_SOCKET_API(float, seed)
++  NODE_SOCKET_API(float, ray_steps)
++
++  ImageHandle handle;
++
++  void simplify_settings(Scene *scene) override;
++};
++
+ class OutputNode : public ShaderNode {
+  public:
+   SHADER_NODE_CLASS(OutputNode)
+diff --git a/scripts/startup/bl_ui/node_add_menu_shader.py b/scripts/startup/bl_ui/node_add_menu_shader.py
+index da3749af22f..0125a2f6077 100644
+--- a/scripts/startup/bl_ui/node_add_menu_shader.py
++++ b/scripts/startup/bl_ui/node_add_menu_shader.py
+@@ -400,6 +400,7 @@ class NODE_MT_shader_node_texture_base(node_add_menu.NodeMenu):
+         self.node_operator(layout, "ShaderNodeTexMagic")
+         self.node_operator(layout, "ShaderNodeTexNoise")
+         self.node_operator(layout, "ShaderNodeTexSky")
++        self.node_operator(layout, "ShaderNodeTexTerraSky")
+         self.node_operator(layout, "ShaderNodeTexVoronoi")
+         self.node_operator(layout, "ShaderNodeTexWave")
+         self.node_operator(layout, "ShaderNodeTexWhiteNoise")
+diff --git a/source/blender/gpu/CMakeLists.txt b/source/blender/gpu/CMakeLists.txt
+index e66e5c443dc..ab8f03a072f 100644
+--- a/source/blender/gpu/CMakeLists.txt
++++ b/source/blender/gpu/CMakeLists.txt
+@@ -720,6 +720,7 @@ set(GLSL_SRC
+   shaders/material/gpu_shader_material_tex_magic.bsl.hh
+   shaders/material/gpu_shader_material_tex_noise.bsl.hh
+   shaders/material/gpu_shader_material_tex_sky.bsl.hh
++  shaders/material/gpu_shader_material_tex_terra_sky.bsl.hh
+   shaders/material/gpu_shader_material_tex_voronoi.bsl.hh
+   shaders/material/gpu_shader_material_tex_wave.bsl.hh
+   shaders/material/gpu_shader_material_tex_white_noise.bsl.hh
+diff --git a/source/blender/gpu/shaders/material/gpu_shader_material_tex_terra_sky.bsl.hh b/source/blender/gpu/shaders/material/gpu_shader_material_tex_terra_sky.bsl.hh
+new file mode 100644
+index 00000000000..e7a37e22c4d
+--- /dev/null
++++ b/source/blender/gpu/shaders/material/gpu_shader_material_tex_terra_sky.bsl.hh
+@@ -0,0 +1,505 @@
++/* SPDX-FileCopyrightText: 2026 Blender Authors
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later */
++
++#pragma once
++
++#include "gpu_shader_compat.hh"
++#include "gpu_shader_math_base.bsl.hh"
++#include "gpu_shader_math_constants.bsl.hh"
++
++/* ============================================================================
++ * Terra Sky (EEVEE / GLSL / Vulkan) — Physical Atmosphere & 3D-Projected Clouds
++ * ============================================================================ */
++
++float terra_sky_precise_angle(float3 a, float3 b)
++{
++  return 2.0f * atan(length(a - b), length(a + b));
++}
++
++float terra_sky_hash31(float3 p)
++{
++  p = fract(p * float3(0.1031f, 0.1030f, 0.0973f));
++  p += dot(p, p.yzx + 33.33f);
++  return fract((p.x + p.y) * p.z);
++}
++
++float3 terra_sky_hash33(float3 p)
++{
++  p = fract(p * float3(0.1031f, 0.1030f, 0.0973f));
++  p += dot(p, p.yxz + 33.33f);
++  return fract((p.xxy + p.yxx) * p.zyx);
++}
++
++float terra_sky_remap(float v, float lo, float hi, float nlo, float nhi)
++{
++  return nlo + (v - lo) * (nhi - nlo) / max(1e-6f, hi - lo);
++}
++
++float terra_sky_noise3d(float3 p)
++{
++  float3 i = floor(p);
++  float3 f = p - i;
++  float3 u = f * f * (3.0f - 2.0f * f);
++
++  float n000 = terra_sky_hash31(i + float3(0.0f, 0.0f, 0.0f));
++  float n100 = terra_sky_hash31(i + float3(1.0f, 0.0f, 0.0f));
++  float n010 = terra_sky_hash31(i + float3(0.0f, 1.0f, 0.0f));
++  float n110 = terra_sky_hash31(i + float3(1.0f, 1.0f, 0.0f));
++  float n001 = terra_sky_hash31(i + float3(0.0f, 0.0f, 1.0f));
++  float n101 = terra_sky_hash31(i + float3(1.0f, 0.0f, 1.0f));
++  float n011 = terra_sky_hash31(i + float3(0.0f, 1.0f, 1.0f));
++  float n111 = terra_sky_hash31(i + float3(1.0f, 1.0f, 1.0f));
++
++  float nx00 = mix(n000, n100, u.x);
++  float nx10 = mix(n010, n110, u.x);
++  float nx01 = mix(n001, n101, u.x);
++  float nx11 = mix(n011, n111, u.x);
++  float nxy0 = mix(nx00, nx10, u.y);
++  float nxy1 = mix(nx01, nx11, u.y);
++  return mix(nxy0, nxy1, u.z);
++}
++
++float terra_sky_fbm3d(float3 p, int octaves)
++{
++  float sum = 0.0f;
++  float amp = 0.5f;
++  float norm = 0.0f;
++  for (int i = 0; i < octaves; i++) {
++    sum += amp * terra_sky_noise3d(p);
++    norm += amp;
++    p = p * 2.03f + float3(17.1f, 31.7f, 11.3f);
++    amp *= 0.52f;
++  }
++  return sum / norm;
++}
++
++float terra_sky_worley3d(float3 p)
++{
++  float3 i = floor(p);
++  float3 f = p - i;
++  float min_d2 = 8.0f;
++  for (int z = -1; z <= 1; z++) {
++    for (int y = -1; y <= 1; y++) {
++      for (int x = -1; x <= 1; x++) {
++        float3 g = float3(float(x), float(y), float(z));
++        float3 o = terra_sky_hash33(i + g);
++        float3 r = g + o - f;
++        min_d2 = min(min_d2, dot(r, r));
++      }
++    }
++  }
++  return clamp(1.0f - sqrt(min_d2), 0.0f, 1.0f);
++}
++
++float terra_sky_spherical_alt(float z_cam, float3 d, float t, float R_E)
++{
++  float u = z_cam + t * d.z;
++  float v2 = t * t * (d.x * d.x + d.y * d.y);
++  float num = u * (2.0f * R_E + u) + v2;
++  float ru = R_E + u;
++  float r = sqrt(ru * ru + v2);
++  return num / (r + R_E);
++}
++
++bool terra_sky_ray_sphere(float z_cam, float dz, float shell_alt, float R_E, float &t0, float &t1)
++{
++  float r0 = R_E + z_cam;
++  float R = R_E + shell_alt;
++  float b = r0 * dz;
++  float c = (z_cam - shell_alt) * (r0 + R);
++  float disc = b * b - c;
++  if (disc < 0.0f) {
++    return false;
++  }
++  float s = sqrt(disc);
++  t0 = -b - s;
++  t1 = -b + s;
++  return true;
++}
++
++float terra_sky_phase_hg(float cos_theta, float g)
++{
++  float g2 = g * g;
++  float denom = max(1.0f + g2 - 2.0f * g * cos_theta, 1e-4f);
++  return (1.0f - g2) / (4.0f * M_PI * pow(denom, 1.5f));
++}
++
++float terra_sky_phase_dual_hg(float cos_theta, float g_fwd)
++{
++  float fwd = terra_sky_phase_hg(cos_theta, g_fwd);
++  float back = terra_sky_phase_hg(cos_theta, -0.30f);
++  return mix(fwd, back, 0.22f);
++}
++
++float terra_sky_sample_density(float3 world_pos,
++                               float h,
++                               float coverage,
++                               float cloud_type,
++                               float anvil,
++                               float inv_scale,
++                               float billow,
++                               float erosion,
++                               float wind_shear,
++                               float3 wind_offset,
++                               float seed,
++                               bool cheap_sample)
++{
++  if (h <= 0.001f || h >= 0.999f || coverage <= 0.001f) {
++    return 0.0f;
++  }
++
++  float3 seed_vec = float3(seed * 13.7f, seed * 29.3f, seed * 7.1f);
++  float3 p = world_pos + wind_offset + float3(h * wind_shear, h * wind_shear * 0.35f, 0.0f);
++
++  float3 w_pos = float3(p.x * inv_scale * 0.32f, p.y * inv_scale * 0.32f, seed * 0.73f);
++  float weather_a = terra_sky_fbm3d(w_pos, 3);
++  float weather_b = terra_sky_noise3d(w_pos * 2.15f + float3(5.2f, 9.7f, 0.0f));
++  float weather = clamp(mix(weather_a, weather_b, 0.32f), 0.0f, 1.0f);
++
++  float local_cov = clamp(terra_sky_remap(weather, 1.0f - coverage * 1.15f, 1.0f, 0.0f, 1.0f), 0.0f, 1.0f);
++  if (local_cov <= 0.001f) {
++    return 0.0f;
++  }
++
++  float base_end = mix(0.12f, 0.05f, cloud_type);
++  float top_start = mix(0.58f, 0.86f, cloud_type) * mix(0.65f, 1.0f, local_cov);
++  float top_end = clamp(mix(0.88f, 1.00f, cloud_type) * mix(0.75f, 1.05f, local_cov), top_start + 0.05f, 1.0f);
++
++  float bottom_ramp = smoothstep(0.0f, base_end, h);
++  float top_ramp = 1.0f - smoothstep(top_start, top_end, h);
++  float profile_g = bottom_ramp * top_ramp;
++
++  float anvil_band = anvil * smoothstep(0.68f, 0.85f, h) * (1.0f - smoothstep(0.93f, 1.0f, h));
++  float envelope = clamp(profile_g + anvil_band * 0.85f, 0.0f, 1.0f);
++  if (envelope <= 0.001f) {
++    return 0.0f;
++  }
++
++  float3 sp0 = p * (inv_scale * 1.65f) + seed_vec;
++  float3 warp = float3(terra_sky_noise3d(sp0 * 1.4f) - 0.5f,
++                       terra_sky_noise3d(sp0 * 1.4f + float3(19.3f, 7.1f, 3.7f)) - 0.5f,
++                       terra_sky_noise3d(sp0 * 1.4f + float3(5.9f, 23.1f, 11.4f)) - 0.5f);
++  float3 sp = sp0 + warp * 0.45f;
++
++  float perlin = terra_sky_fbm3d(sp, cheap_sample ? 3 : 4);
++  float shape = perlin;
++  if (billow > 0.01f) {
++    float w0 = terra_sky_worley3d(sp * 1.25f);
++    float w1 = cheap_sample ? w0 : terra_sky_worley3d(sp * 2.65f);
++    float w2 = cheap_sample ? w1 : terra_sky_worley3d(sp * 5.20f);
++    float worley_fbm = 0.58f * w0 + 0.28f * w1 + 0.14f * w2;
++    float pw = clamp(terra_sky_remap(perlin, -(1.0f - worley_fbm) * 0.65f, 1.0f, 0.0f, 1.0f), 0.0f, 1.0f);
++    shape = mix(perlin, 0.42f * pw + 0.58f * worley_fbm, billow);
++  }
++
++  float trunk_taper = mix(1.0f, mix(0.86f, 0.72f, smoothstep(0.15f, 0.65f, h)), cloud_type * anvil);
++  float cov_eff = clamp(local_cov * trunk_taper + anvil_band * 0.48f, 0.0f, 0.98f);
++  float cov_thresh = 1.0f - cov_eff;
++  float base_density = clamp(terra_sky_remap(shape * envelope, cov_thresh * 0.68f, 1.0f, 0.0f, 1.0f), 0.0f, 1.0f);
++  if (base_density <= 0.001f) {
++    return 0.0f;
++  }
++
++  if (!cheap_sample && erosion > 0.01f) {
++    float3 dp = p * (inv_scale * 6.8f) + seed_vec * 1.7f + warp * 1.1f;
++    float d_w0 = terra_sky_worley3d(dp);
++    float d_w1 = terra_sky_worley3d(dp * 2.15f);
++    float d_n = terra_sky_noise3d(dp * 4.3f);
++    float detail = 0.52f * d_w0 + 0.30f * d_w1 + 0.18f * d_n;
++    float detail_mod = mix(1.0f - detail, detail, smoothstep(0.12f, 0.68f, h));
++    float erode_amt = erosion * 0.68f * (1.0f - base_density * 0.42f);
++    base_density = clamp(terra_sky_remap(base_density, detail_mod * erode_amt, 1.0f, 0.0f, 1.0f), 0.0f, 1.0f);
++  }
++
++  float height_density = mix(0.38f, 1.0f, smoothstep(0.0f, 0.22f, h));
++  return base_density * height_density;
++}
++
++float3 terra_sky_sample_lut(
++    sampler2DArray ima, float layer, float dir_elevation, float azimuth, float sun_rotation)
++{
++  float x = (azimuth + M_PI + sun_rotation) / (2.0f * M_PI);
++  float dir_elev_abs = abs(dir_elevation);
++  float y = sqrt(dir_elev_abs / M_PI_2) * sign(dir_elevation) * 0.5f + 0.5f;
++  return max(texture(ima, float3(x, y, layer)).rgb, float3(0.0f));
++}
++
++[[node]]
++void node_tex_terra_sky(float3 co,
++                        float4 sky_extra,
++                        float4 atmo_params,
++                        float4 cloud_p0,
++                        float4 cloud_p1,
++                        float4 cloud_p2,
++                        float4 light_p,
++                        float4 wind_p,
++                        float3 sun_rgb_bottom,
++                        float3 sun_rgb_top,
++                        sampler2DArray ima,
++                        float layer,
++                        float4 &color,
++                        float &cloud_mask,
++                        float4 &sky_only)
++{
++  float sun_intensity = atmo_params.x;
++  float altitude = atmo_params.y;
++  float aerosol_density = atmo_params.z;
++  float seed = atmo_params.w;
++
++  float coverage = cloud_p0.x;
++  float density_mult = cloud_p0.y;
++  float base_alt = cloud_p0.z;
++  float top_alt = cloud_p0.w;
++
++  float cloud_type = cloud_p1.x;
++  float anvil = cloud_p1.y;
++  float scale = cloud_p1.z;
++  float billow = cloud_p1.w;
++
++  float erosion = cloud_p2.x;
++  float cirrus_cov = cloud_p2.y;
++  float cirrus_dens = cloud_p2.z;
++  float cirrus_alt = cloud_p2.w;
++
++  float silver_lining = light_p.x;
++  float multi_scatter = light_p.y;
++  float ambient_lift = light_p.z;
++  float aerial_persp = light_p.w;
++
++  float3 wind_offset = float3(wind_p.x, wind_p.y, 0.0f);
++  float wind_shear = wind_p.z;
++  float ray_steps_f = wind_p.w;
++
++  float3 dir = normalize(co);
++
++  float sun_elevation = sky_extra.x;
++  float sun_rotation = sky_extra.y;
++  float angular_diameter = sky_extra.z;
++  float earth_intersection_angle = sky_extra.w;
++  float z_cam = max(0.0f, altitude);
++  float safe_aerosol = max(0.25f, aerosol_density);
++
++  float theta = M_PI_2 - atan(dir.z, length(dir.xy));
++  float azimuth = atan(dir.x, dir.y);
++  float dir_elevation = M_PI_2 - theta;
++
++  float cos_e = cos(sun_elevation);
++  float3 sun_dir = float3(-cos_e * sin(sun_rotation), cos_e * cos(sun_rotation), sin(sun_elevation));
++
++  float3 sky_rgb = terra_sky_sample_lut(ima, layer, dir_elevation, azimuth, sun_rotation);
++
++  float3 sun_disc_rgb = float3(0.0f);
++  float half_angular = angular_diameter * 0.5f;
++  if (angular_diameter > 0.0f && sun_intensity > 0.0f && dir_elevation > earth_intersection_angle) {
++    float sun_angle = terra_sky_precise_angle(dir, sun_dir);
++    if (sun_angle < half_angular) {
++      float angle_fraction = sun_angle / half_angular;
++      float limb = 1.0f - 0.6f * (1.0f - sqrt(max(0.0f, 1.0f - angle_fraction * angle_fraction)));
++      float sun_y = ((dir_elevation - sun_elevation) / angular_diameter) + 0.5f;
++      sun_disc_rgb = max(mix(sun_rgb_bottom, sun_rgb_top, sun_y) * sun_intensity * limb, float3(0.0f));
++    }
++  }
++
++  sky_only = float4(sky_rgb + sun_disc_rgb, 1.0f);
++
++  float omega_sun = 2.0f * M_PI * (1.0f - cos(max(half_angular, 0.00025f)));
++  float sun_vis = smoothstep(-0.06f, 0.04f, sun_elevation);
++  float3 sun_irrad = max(0.5f * (sun_rgb_bottom + sun_rgb_top), float3(0.0f)) *
++                     (omega_sun * max(sun_intensity, 0.0f) * sun_vis);
++
++  float3 zenith_rgb = terra_sky_sample_lut(ima, layer, 1.35f, azimuth, sun_rotation);
++  float3 horizon_rgb = terra_sky_sample_lut(ima, layer, 0.06f, azimuth, sun_rotation);
++
++  float3 cloud_rad = float3(0.0f);
++  float T = 1.0f;
++
++  float R_E = 6371000.0f;
++  float MAX_MARCH_DIST = 140000.0f;
++  float safe_base = max(50.0f, base_alt);
++  float safe_top = max(safe_base + 100.0f, top_alt);
++  float inv_scale = 1.0f / max(200.0f, scale);
++  float cos_theta = dot(dir, sun_dir);
++  float cov_c = clamp(coverage, 0.0f, 1.0f);
++  float dens_c = max(0.0f, density_mult);
++
++  /* 1. Cumulus / Stratocumulus / Cumulonimbus Planetary Shell Raymarching */
++  if (cov_c > 0.001f && dens_c > 0.001f && dir_elevation > earth_intersection_angle) {
++    float tb0 = 0.0f, tb1 = 0.0f, tt0 = 0.0f, tt1 = 0.0f;
++    bool hit_base = terra_sky_ray_sphere(z_cam, dir.z, safe_base, R_E, tb0, tb1);
++    bool hit_top = terra_sky_ray_sphere(z_cam, dir.z, safe_top, R_E, tt0, tt1);
++
++    float t_start = -1.0f;
++    float t_end = -1.0f;
++    if (z_cam < safe_base) {
++      if (hit_base && hit_top && tb1 > 0.0f && tt1 > tb1) {
++        t_start = tb1;
++        t_end = tt1;
++      }
++    }
++    else if (z_cam <= safe_top) {
++      t_start = 0.0f;
++      if (hit_base && tb0 > 0.0f) {
++        t_end = tb0;
++      }
++      else if (hit_top && tt1 > 0.0f) {
++        t_end = tt1;
++      }
++    }
++    else {
++      if (hit_top && tt0 > 0.0f) {
++        t_start = tt0;
++        t_end = (hit_base && tb0 > tt0) ? tb0 : tt1;
++      }
++    }
++
++    if (t_end > t_start && t_start < MAX_MARCH_DIST) {
++      t_end = min(t_end, MAX_MARCH_DIST);
++      float march_len = t_end - t_start;
++      float thickness = max(100.0f, safe_top - safe_base);
++      float inv_thickness = 1.0f / thickness;
++      float sigma_scale = 0.042f * dens_c;
++
++      int steps = int(clamp(ray_steps_f, 8.0f, 96.0f));
++      float dt = march_len / float(steps);
++      float jitter = terra_sky_hash31(dir * 4096.0f + float3(seed, seed * 1.7f, 0.37f));
++      float t = t_start + jitter * dt;
++
++      float g_fwd = clamp(silver_lining, 0.0f, 0.95f);
++      float p0 = terra_sky_phase_dual_hg(cos_theta, g_fwd);
++      float p1 = terra_sky_phase_dual_hg(cos_theta, g_fwd * 0.55f);
++      float p2 = terra_sky_phase_dual_hg(cos_theta, g_fwd * 0.25f);
++      float p3 = 1.0f / (4.0f * M_PI);
++
++      float t_weighted = 0.0f;
++      float w_sum = 0.0f;
++
++      for (int i = 0; i < 96; i++) {
++        if (i >= steps || T < 0.005f) {
++          break;
++        }
++        float z = terra_sky_spherical_alt(z_cam, dir, t, R_E);
++        float h = (z - safe_base) * inv_thickness;
++        if (h > 0.001f && h < 0.999f) {
++          float3 pos = float3(t * dir.x, t * dir.y, z);
++          float rho = terra_sky_sample_density(pos,
++                                               h,
++                                               cov_c,
++                                               clamp(cloud_type, 0.0f, 1.0f),
++                                               clamp(anvil, 0.0f, 1.0f),
++                                               inv_scale,
++                                               clamp(billow, 0.0f, 1.0f),
++                                               clamp(erosion, 0.0f, 1.0f),
++                                               wind_shear,
++                                               wind_offset,
++                                               seed,
++                                               false);
++          if (rho > 0.001f) {
++            float sigma_t = rho * sigma_scale;
++            float tau_sun = 0.0f;
++            float l_dist = thickness * 0.038f;
++            for (int j = 0; j < 6; j++) {
++              float3 lpos = pos + sun_dir * l_dist;
++              float lh = (lpos.z - safe_base) * inv_thickness;
++              if (lh > 0.001f && lh < 0.999f) {
++                float lrho = terra_sky_sample_density(lpos,
++                                                      lh,
++                                                      cov_c,
++                                                      clamp(cloud_type, 0.0f, 1.0f),
++                                                      clamp(anvil, 0.0f, 1.0f),
++                                                      inv_scale,
++                                                      clamp(billow, 0.0f, 1.0f),
++                                                      clamp(erosion, 0.0f, 1.0f),
++                                                      wind_shear,
++                                                      wind_offset,
++                                                      seed,
++                                                      true);
++                tau_sun += lrho * sigma_scale * l_dist * 1.15f;
++              }
++              l_dist *= 1.82f;
++            }
++
++            float ms = max(0.0f, multi_scatter);
++            float e0 = exp(-tau_sun) * p0;
++            float e1 = exp(-tau_sun * 0.36f) * p1 * (0.42f * ms);
++            float e2 = exp(-tau_sun * 0.13f) * p2 * (0.20f * ms);
++            float e3 = exp(-tau_sun * 0.045f) * p3 * (0.09f * ms);
++            float powder = mix(1.0f, 1.0f - exp(-tau_sun * 2.4f), 0.35f * (1.0f - max(0.0f, cos_theta)));
++            float3 L_sun = sun_irrad * ((e0 + e1 + e2 + e3) * powder * 2.6f);
++
++            float amb_ao = exp(-rho * 1.35f * (1.0f - h * 0.65f));
++            float amb_h = mix(0.22f, 1.0f, smoothstep(0.0f, 0.88f, h));
++            float3 amb_col = mix(horizon_rgb * 0.55f, zenith_rgb * 1.15f, h);
++            float3 L_amb = amb_col * (amb_h * amb_ao * max(0.0f, ambient_lift) * 0.46f);
++
++            float3 L_step = L_sun + L_amb;
++            float T_step = exp(-sigma_t * dt);
++            float alpha_step = 1.0f - T_step;
++
++            cloud_rad += T * L_step * alpha_step;
++            t_weighted += T * alpha_step * t;
++            w_sum += T * alpha_step;
++            T *= T_step;
++          }
++        }
++        t += dt;
++      }
++
++      if (w_sum > 1e-5f) {
++        float t_avg = t_weighted / w_sum;
++        float horizon_fade = 1.0f - smoothstep(MAX_MARCH_DIST * 0.55f, MAX_MARCH_DIST, t_avg);
++        float opacity = (1.0f - T) * horizon_fade;
++        if (opacity > 1e-5f) {
++          float haze_dist = 85000.0f / safe_aerosol;
++          float haze = clamp(aerial_persp, 0.0f, 1.0f) * (1.0f - exp(-t_avg / haze_dist));
++          float3 cloud_col = cloud_rad / max(1e-5f, 1.0f - T);
++          float3 hazed_col = mix(cloud_col, sky_rgb, haze);
++          cloud_rad = hazed_col * opacity;
++          T = 1.0f - opacity;
++        }
++        else {
++          cloud_rad = float3(0.0f);
++          T = 1.0f;
++        }
++      }
++    }
++  }
++
++  /* 2. High-Altitude Fibrous Ice Cirrus Shell */
++  float c_cov = clamp(cirrus_cov, 0.0f, 1.0f);
++  float c_dens = max(0.0f, cirrus_dens);
++  if (c_cov > 0.001f && c_dens > 0.001f && T > 0.01f && dir_elevation > 0.01f) {
++    float tc0 = 0.0f, tc1 = 0.0f;
++    float safe_c_alt = max(safe_top + 500.0f, cirrus_alt);
++    if (terra_sky_ray_sphere(z_cam, dir.z, safe_c_alt, R_E, tc0, tc1)) {
++      float tc = (z_cam < safe_c_alt) ? tc1 : tc0;
++      if (tc > 0.0f && tc < 220000.0f) {
++        float3 cpos = float3(tc * dir.x, tc * dir.y, 0.0f) + wind_offset * 1.4f;
++        float c_inv = 1.0f / max(6000.0f, max(200.0f, scale) * 2.2f);
++        float3 cp0 = float3(cpos.x * c_inv, cpos.y * c_inv, seed * 0.37f + 4.1f);
++        float wx = terra_sky_fbm3d(cp0, 3) - 0.5f;
++        float wy = terra_sky_fbm3d(cp0 + float3(11.3f, 7.1f, 0.0f), 3) - 0.5f;
++        float3 cp = float3((cpos.x * c_inv * 0.45f) + wx * 1.35f,
++                           (cpos.y * c_inv * 2.4f) + wy * 0.85f,
++                           seed * 0.51f);
++        float c_macro = terra_sky_fbm3d(cp0 * 0.55f, 3);
++        float c_fil = terra_sky_fbm3d(cp * 2.8f, 4);
++        float c_shape = clamp(terra_sky_remap(c_macro * c_fil, 0.36f - c_cov * 0.28f, 0.58f, 0.0f, 1.0f), 0.0f, 1.0f);
++        float c_fade = 1.0f - smoothstep(90000.0f, 220000.0f, tc);
++        float c_tau = c_shape * c_shape * c_dens * 0.85f * c_fade;
++        if (c_tau > 0.001f) {
++          float c_alpha = 1.0f - exp(-c_tau);
++          float c_phase = terra_sky_phase_dual_hg(cos_theta, 0.72f);
++          float3 c_lit = sun_irrad * (c_phase * 2.6f) + zenith_rgb * (max(0.0f, ambient_lift) * 0.55f);
++          float c_haze = clamp(aerial_persp, 0.0f, 1.0f) * (1.0f - exp(-tc / (120000.0f / safe_aerosol)));
++          float3 c_col = mix(c_lit, sky_rgb, c_haze * 0.75f);
++          cloud_rad += T * c_col * c_alpha;
++          T *= (1.0f - c_alpha);
++        }
++      }
++    }
++  }
++
++  color = float4(cloud_rad + sky_rgb * T + sun_disc_rgb * T, 1.0f);
++  cloud_mask = clamp(1.0f - T, 0.0f, 1.0f);
++}
+diff --git a/source/blender/makesrna/intern/rna_nodetree.cc b/source/blender/makesrna/intern/rna_nodetree.cc
+index adaca293cbd..0f9ca7a3c1e 100644
+--- a/source/blender/makesrna/intern/rna_nodetree.cc
++++ b/source/blender/makesrna/intern/rna_nodetree.cc
+@@ -11011,6 +11011,7 @@ static void rna_def_nodes(BlenderRNA *brna)
+   define("ShaderNode", "ShaderNodeTexMagic", def_sh_tex_magic);
+   define("ShaderNode", "ShaderNodeTexNoise", def_sh_tex_noise);
+   define("ShaderNode", "ShaderNodeTexSky", def_sh_tex_sky);
++  define("ShaderNode", "ShaderNodeTexTerraSky");
+   define("ShaderNode", "ShaderNodeTexVoronoi", def_sh_tex_voronoi);
+   define("ShaderNode", "ShaderNodeTexWave", def_sh_tex_wave);
+   define("ShaderNode", "ShaderNodeTexWhiteNoise", def_sh_tex_white_noise);
+diff --git a/source/blender/nodes/shader/CMakeLists.txt b/source/blender/nodes/shader/CMakeLists.txt
+index 5dabf9a975d..9743915480f 100644
+--- a/source/blender/nodes/shader/CMakeLists.txt
++++ b/source/blender/nodes/shader/CMakeLists.txt
+@@ -101,6 +101,7 @@ set(SRC
+   nodes/node_shader_tex_magic.cc
+   nodes/node_shader_tex_noise.cc
+   nodes/node_shader_tex_sky.cc
++  nodes/node_shader_tex_terra_sky.cc
+   nodes/node_shader_tex_voronoi.cc
+   nodes/node_shader_tex_wave.cc
+   nodes/node_shader_tex_white_noise.cc
+diff --git a/source/blender/nodes/shader/node_shader_register.cc b/source/blender/nodes/shader/node_shader_register.cc
+index 149b8cc16fc..ae7e0d5acdf 100644
+--- a/source/blender/nodes/shader/node_shader_register.cc
++++ b/source/blender/nodes/shader/node_shader_register.cc
+@@ -104,6 +104,7 @@ void register_shader_nodes()
+   register_node_type_sh_tex_magic();
+   register_node_type_sh_tex_noise();
+   register_node_type_sh_tex_sky();
++  register_node_type_sh_tex_terra_sky();
+   register_node_type_sh_tex_voronoi();
+   register_node_type_sh_tex_wave();
+   register_node_type_sh_tex_white_noise();
+diff --git a/source/blender/nodes/shader/node_shader_register.hh b/source/blender/nodes/shader/node_shader_register.hh
+index a6119edd9f5..8b138f6085e 100644
+--- a/source/blender/nodes/shader/node_shader_register.hh
++++ b/source/blender/nodes/shader/node_shader_register.hh
+@@ -103,6 +103,7 @@ void register_node_type_sh_tex_image();
+ void register_node_type_sh_tex_magic();
+ void register_node_type_sh_tex_noise();
+ void register_node_type_sh_tex_sky();
++void register_node_type_sh_tex_terra_sky();
+ void register_node_type_sh_tex_voronoi();
+ void register_node_type_sh_tex_wave();
+ void register_node_type_sh_tex_white_noise();
+diff --git a/source/blender/nodes/shader/nodes/node_shader_tex_terra_sky.cc b/source/blender/nodes/shader/nodes/node_shader_tex_terra_sky.cc
+new file mode 100644
+index 00000000000..2598ff0f690
+--- /dev/null
++++ b/source/blender/nodes/shader/nodes/node_shader_tex_terra_sky.cc
+@@ -0,0 +1,409 @@
++/* SPDX-FileCopyrightText: 2026 Blender Authors
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later */
++
++/** \file
++ * \ingroup shdnodes
++ *
++ * All-in-one physical atmosphere & 3D-projected volumetric cloud environment shader node
++ * (Terra Sky) for Cycles and EEVEE. Combines Blender 5.3's native MULTIPLE_SCATTERING
++ * Rayleigh/Mie/Ozone sky with planetary ray-sphere Nubis 3D Perlin-Worley cumulus/cumulonimbus
++ * raymarching and high-altitude fibrous cirrus.
++ */
++
++#include "node_shader_util.hh"
++#include "node_util.hh"
++#include "sky_nishita.h"
++
++#include "DNA_node_types.h"
++
++#include "NOD_socket_search_link.hh"
++
++namespace blender {
++
++namespace nodes::node_shader_tex_terra_sky_cc {
++
++static void node_declare(NodeDeclarationBuilder &b)
++{
++  b.add_input<decl::Vector>("Vector"_ustr).hide_value();
++
++  /* Sun & Atmosphere */
++  {
++    PanelDeclarationBuilder &panel = b.add_panel("Sun & Atmosphere"_ustr).default_closed(false);
++    panel.add_input<decl::Float>("Sun Elevation"_ustr)
++        .default_value(DEG2RADF(22.0f))
++        .min(-M_PI_2)
++        .max(M_PI_2)
++        .subtype(PROP_ANGLE)
++        .description("Sun elevation angle above the horizon");
++    panel.add_input<decl::Float>("Sun Rotation"_ustr)
++        .default_value(DEG2RADF(35.0f))
++        .min(-2.0f * M_PI)
++        .max(2.0f * M_PI)
++        .subtype(PROP_ANGLE)
++        .description("Sun azimuth rotation around the vertical axis");
++    panel.add_input<decl::Float>("Sun Intensity"_ustr)
++        .default_value(1.0f)
++        .min(0.0f)
++        .max(10.0f)
++        .description("Solar disc radiance multiplier (0 disables solar disc)");
++    panel.add_input<decl::Float>("Sun Size"_ustr)
++        .default_value(DEG2RADF(0.545f))
++        .min(DEG2RADF(0.1f))
++        .max(DEG2RADF(15.0f))
++        .subtype(PROP_ANGLE)
++        .description("Angular diameter of the solar disc");
++    panel.add_input<decl::Float>("Altitude"_ustr)
++        .default_value(100.0f)
++        .min(0.0f)
++        .max(60000.0f)
++        .subtype(PROP_DISTANCE)
++        .description("Observer altitude above sea level (m)");
++    panel.add_input<decl::Float>("Air Density"_ustr)
++        .default_value(1.0f)
++        .min(0.0f)
++        .max(10.0f)
++        .description("Rayleigh molecular air density multiplier");
++    panel.add_input<decl::Float>("Aerosol Density"_ustr)
++        .default_value(1.0f)
++        .min(0.0f)
++        .max(10.0f)
++        .description("Mie aerosol / atmospheric haze density multiplier");
++    panel.add_input<decl::Float>("Ozone Density"_ustr)
++        .default_value(1.0f)
++        .min(0.0f)
++        .max(10.0f)
++        .description("Stratospheric ozone absorption multiplier");
++  }
++
++  /* Cumulus Clouds (Nubis 3D) */
++  {
++    PanelDeclarationBuilder &panel = b.add_panel("Cumulus Clouds"_ustr).default_closed(false);
++    panel.add_input<decl::Float>("Coverage"_ustr)
++        .default_value(0.48f)
++        .min(0.0f)
++        .max(1.0f)
++        .subtype(PROP_FACTOR)
++        .description("Global cloud sky coverage fraction");
++    panel.add_input<decl::Float>("Density"_ustr)
++        .default_value(1.0f)
++        .min(0.0f)
++        .max(5.0f)
++        .description("Physical optical extinction multiplier");
++    panel.add_input<decl::Float>("Base Altitude"_ustr)
++        .default_value(1400.0f)
++        .min(100.0f)
++        .max(15000.0f)
++        .subtype(PROP_DISTANCE)
++        .description("Cloud base LCL altitude above sea level (m)");
++    panel.add_input<decl::Float>("Top Altitude"_ustr)
++        .default_value(4200.0f)
++        .min(300.0f)
++        .max(18000.0f)
++        .subtype(PROP_DISTANCE)
++        .description("Cloud top altitude above sea level (m)");
++    panel.add_input<decl::Float>("Cloud Type"_ustr)
++        .default_value(0.55f)
++        .min(0.0f)
++        .max(1.0f)
++        .subtype(PROP_FACTOR)
++        .description("Vertical profile morph: 0=Stratus, 0.5=Cumulus, 1=Cumulonimbus");
++    panel.add_input<decl::Float>("Anvil"_ustr)
++        .default_value(0.0f)
++        .min(0.0f)
++        .max(1.0f)
++        .subtype(PROP_FACTOR)
++        .description("Tropopause ice anvil spreading near cloud top");
++    panel.add_input<decl::Float>("Scale"_ustr)
++        .default_value(4500.0f)
++        .min(300.0f)
++        .max(40000.0f)
++        .subtype(PROP_DISTANCE)
++        .description("Macro cloud pattern wavelength (m)");
++    panel.add_input<decl::Float>("Billow"_ustr)
++        .default_value(0.80f)
++        .min(0.0f)
++        .max(1.0f)
++        .subtype(PROP_FACTOR)
++        .description("Perlin-Worley convective billow intensity");
++    panel.add_input<decl::Float>("Erosion"_ustr)
++        .default_value(0.38f)
++        .min(0.0f)
++        .max(1.0f)
++        .subtype(PROP_FACTOR)
++        .description("Altitude-dependent Worley cauliflower detail erosion");
++  }
++
++  /* High Cirrus (Ice) */
++  {
++    PanelDeclarationBuilder &panel = b.add_panel("High Cirrus"_ustr).default_closed(true);
++    panel.add_input<decl::Float>("Cirrus Coverage"_ustr)
++        .default_value(0.25f)
++        .min(0.0f)
++        .max(1.0f)
++        .subtype(PROP_FACTOR)
++        .description("High-altitude ice cirrus coverage");
++    panel.add_input<decl::Float>("Cirrus Density"_ustr)
++        .default_value(0.35f)
++        .min(0.0f)
++        .max(3.0f)
++        .description("High-altitude ice cirrus optical thickness");
++    panel.add_input<decl::Float>("Cirrus Altitude"_ustr)
++        .default_value(9500.0f)
++        .min(5000.0f)
++        .max(15000.0f)
++        .subtype(PROP_DISTANCE)
++        .description("Cirrus shell altitude above sea level (m)");
++  }
++
++  /* Lighting & Scattering */
++  {
++    PanelDeclarationBuilder &panel = b.add_panel("Lighting & Scattering"_ustr).default_closed(true);
++    panel.add_input<decl::Float>("Silver Lining"_ustr)
++        .default_value(0.82f)
++        .min(0.0f)
++        .max(0.95f)
++        .subtype(PROP_FACTOR)
++        .description("Forward Mie/Henyey-Greenstein scattering asymmetry");
++    panel.add_input<decl::Float>("Multi-Scatter"_ustr)
++        .default_value(1.0f)
++        .min(0.0f)
++        .max(2.0f)
++        .description("Multi-octave internal light bounce brightness");
++    panel.add_input<decl::Float>("Ambient Lift"_ustr)
++        .default_value(1.0f)
++        .min(0.0f)
++        .max(2.0f)
++        .description("Indirect sky-dome illumination on cloud bases");
++    panel.add_input<decl::Float>("Aerial Perspective"_ustr)
++        .default_value(1.0f)
++        .min(0.0f)
++        .max(1.0f)
++        .subtype(PROP_FACTOR)
++        .description("Atmospheric haze blending distant clouds into the horizon");
++  }
++
++  /* Wind & Quality */
++  {
++    PanelDeclarationBuilder &panel = b.add_panel("Wind & Quality"_ustr).default_closed(true);
++    panel.add_input<decl::Vector>("Wind Offset"_ustr)
++        .default_value({0.0f, 0.0f, 0.0f})
++        .description("Horizontal wind advection offset in meters (animate for drifting clouds)");
++    panel.add_input<decl::Float>("Wind Shear"_ustr)
++        .default_value(350.0f)
++        .min(-4000.0f)
++        .max(4000.0f)
++        .subtype(PROP_DISTANCE)
++        .description("Top cloud horizontal tilt caused by vertical wind shear (m)");
++    panel.add_input<decl::Float>("Seed"_ustr)
++        .default_value(0.0f)
++        .min(-1000.0f)
++        .max(1000.0f)
++        .description("Spatial cloud formation seed");
++    panel.add_input<decl::Float>("Ray Steps"_ustr)
++        .default_value(36.0f)
++        .min(8.0f)
++        .max(96.0f)
++        .description("Volumetric raymarching steps through the cloud shell");
++  }
++
++  b.add_output<decl::Color>("Color"_ustr).no_muted_links();
++  b.add_output<decl::Float>("Cloud Mask"_ustr);
++  b.add_output<decl::Color>("Sky Only"_ustr);
++}
++
++static float get_socket_float(const bNode &node, const char *name, float fallback)
++{
++  const bNodeSocket *sock = bke::node_find_socket(node, SOCK_IN, UString(name));
++  if (sock && sock->default_value) {
++    return static_cast<const bNodeSocketValueFloat *>(sock->default_value)->value;
++  }
++  return fallback;
++}
++
++static void get_socket_vec3(const bNode &node, const char *name, float out[3])
++{
++  out[0] = out[1] = out[2] = 0.0f;
++  const bNodeSocket *sock = bke::node_find_socket(node, SOCK_IN, UString(name));
++  if (sock && sock->default_value) {
++    const float *v = static_cast<const bNodeSocketValueVector *>(sock->default_value)->value;
++    out[0] = v[0];
++    out[1] = v[1];
++    out[2] = v[2];
++  }
++}
++
++static void sky_simplify_elevation_rotation(float &sun_elevation, float &sun_rotation)
++{
++  float new_sun_elevation = fmodf(sun_elevation, 2.0f * M_PI);
++  if (fabsf(new_sun_elevation) >= M_PI) {
++    new_sun_elevation -= copysignf(2.0f, new_sun_elevation) * M_PI;
++  }
++  if (new_sun_elevation >= M_PI_2 || new_sun_elevation <= -M_PI_2) {
++    new_sun_elevation = copysignf(M_PI, new_sun_elevation) - new_sun_elevation;
++    sun_rotation += M_PI;
++  }
++
++  float new_sun_rotation = fmodf(sun_rotation, 2.0f * M_PI);
++  if (new_sun_rotation < 0.0f) {
++    new_sun_rotation += 2.0f * M_PI;
++  }
++  new_sun_rotation = 2.0f * M_PI - new_sun_rotation;
++
++  sun_elevation = new_sun_elevation;
++  sun_rotation = new_sun_rotation;
++}
++
++static int node_shader_gpu_tex_terra_sky(GPUMaterial *mat,
++                                         bNode *node,
++                                         bNodeExecData * /*execdata*/,
++                                         GPUNodeStack *in,
++                                         GPUNodeStack *out)
++{
++  node_shader_gpu_default_tex_coord(mat, node, &in[0].link);
++
++  float sun_elevation = get_socket_float(*node, "Sun Elevation", DEG2RADF(22.0f));
++  float sun_rotation = get_socket_float(*node, "Sun Rotation", DEG2RADF(35.0f));
++  const float sun_intensity = get_socket_float(*node, "Sun Intensity", 1.0f);
++  const float sun_size = fmaxf(get_socket_float(*node, "Sun Size", DEG2RADF(0.545f)), 0.0005f);
++  const float altitude = fmaxf(0.0f, get_socket_float(*node, "Altitude", 100.0f));
++  const float air_density = fmaxf(0.0f, get_socket_float(*node, "Air Density", 1.0f));
++  const float aerosol_density = fmaxf(0.0f, get_socket_float(*node, "Aerosol Density", 1.0f));
++  const float ozone_density = fmaxf(0.0f, get_socket_float(*node, "Ozone Density", 1.0f));
++
++  sky_simplify_elevation_rotation(sun_elevation, sun_rotation);
++
++  Array<float> pixels(4 * GPU_SKY_WIDTH * GPU_SKY_HEIGHT);
++  float pixel_bottom[3];
++  float pixel_top[3];
++
++  SKY_multiple_scattering_precompute_texture(pixels.data(),
++                                             4,
++                                             GPU_SKY_WIDTH,
++                                             GPU_SKY_HEIGHT,
++                                             sun_elevation,
++                                             altitude,
++                                             air_density,
++                                             aerosol_density,
++                                             ozone_density);
++  SKY_multiple_scattering_precompute_sun(sun_elevation,
++                                         sun_size,
++                                         altitude,
++                                         air_density,
++                                         aerosol_density,
++                                         ozone_density,
++                                         pixel_bottom,
++                                         pixel_top);
++
++  XYZ_to_RGB xyz_to_rgb;
++  get_XYZ_to_RGB_for_gpu(&xyz_to_rgb);
++
++  /* Pre-convert sky LUT and solar disc endpoints from CIE XYZ to linear RGB on CPU. */
++  const auto xyz_to_rgb_vec = [&](const float xyz[3], float rgb[3]) {
++    rgb[0] = fmaxf(0.0f, xyz_to_rgb.r[0] * xyz[0] + xyz_to_rgb.r[1] * xyz[1] + xyz_to_rgb.r[2] * xyz[2]);
++    rgb[1] = fmaxf(0.0f, xyz_to_rgb.g[0] * xyz[0] + xyz_to_rgb.g[1] * xyz[1] + xyz_to_rgb.g[2] * xyz[2]);
++    rgb[2] = fmaxf(0.0f, xyz_to_rgb.b[0] * xyz[0] + xyz_to_rgb.b[1] * xyz[1] + xyz_to_rgb.b[2] * xyz[2]);
++  };
++  for (int i = 0; i < GPU_SKY_WIDTH * GPU_SKY_HEIGHT; ++i) {
++    float rgb[3];
++    xyz_to_rgb_vec(&pixels[i * 4], rgb);
++    pixels[i * 4 + 0] = rgb[0];
++    pixels[i * 4 + 1] = rgb[1];
++    pixels[i * 4 + 2] = rgb[2];
++    pixels[i * 4 + 3] = 1.0f;
++  }
++  float sun_rgb_bottom[3];
++  float sun_rgb_top[3];
++  xyz_to_rgb_vec(pixel_bottom, sun_rgb_bottom);
++  xyz_to_rgb_vec(pixel_top, sun_rgb_top);
++
++  GPUSamplerState sampler = {GPU_SAMPLER_FILTERING_LINEAR,
++                             GPU_SAMPLER_EXTEND_MODE_REPEAT,
++                             GPU_SAMPLER_EXTEND_MODE_EXTEND};
++  float layer = 0.0f;
++  const float sky_extra[4] = {
++      sun_elevation,
++      sun_rotation,
++      (sun_intensity > 0.0f) ? sun_size : -1.0f,
++      -SKY_earth_intersection_angle(altitude),
++  };
++  const float atmo_params[4] = {
++      sun_intensity,
++      altitude,
++      aerosol_density,
++      get_socket_float(*node, "Seed", 0.0f),
++  };
++  const float cloud_p0[4] = {
++      get_socket_float(*node, "Coverage", 0.48f),
++      get_socket_float(*node, "Density", 1.0f),
++      get_socket_float(*node, "Base Altitude", 1400.0f),
++      get_socket_float(*node, "Top Altitude", 4200.0f),
++  };
++  const float cloud_p1[4] = {
++      get_socket_float(*node, "Cloud Type", 0.55f),
++      get_socket_float(*node, "Anvil", 0.0f),
++      get_socket_float(*node, "Scale", 4500.0f),
++      get_socket_float(*node, "Billow", 0.80f),
++  };
++  const float cloud_p2[4] = {
++      get_socket_float(*node, "Erosion", 0.38f),
++      get_socket_float(*node, "Cirrus Coverage", 0.25f),
++      get_socket_float(*node, "Cirrus Density", 0.35f),
++      get_socket_float(*node, "Cirrus Altitude", 9500.0f),
++  };
++  const float light_p[4] = {
++      get_socket_float(*node, "Silver Lining", 0.82f),
++      get_socket_float(*node, "Multi-Scatter", 1.0f),
++      get_socket_float(*node, "Ambient Lift", 1.0f),
++      get_socket_float(*node, "Aerial Perspective", 1.0f),
++  };
++  float wind_off[3];
++  get_socket_vec3(*node, "Wind Offset", wind_off);
++  const float wind_p[4] = {
++      wind_off[0],
++      wind_off[1],
++      get_socket_float(*node, "Wind Shear", 350.0f),
++      get_socket_float(*node, "Ray Steps", 36.0f),
++  };
++
++  GPUNodeLink *sky_texture = GPU_image_sky(
++      mat, GPU_SKY_WIDTH, GPU_SKY_HEIGHT, pixels.data(), &layer, sampler);
++
++  return GPU_link(mat,
++                  "node_tex_terra_sky",
++                  in[0].link,
++                  GPU_uniform(sky_extra),
++                  GPU_uniform(atmo_params),
++                  GPU_uniform(cloud_p0),
++                  GPU_uniform(cloud_p1),
++                  GPU_uniform(cloud_p2),
++                  GPU_uniform(light_p),
++                  GPU_uniform(wind_p),
++                  GPU_uniform(sun_rgb_bottom),
++                  GPU_uniform(sun_rgb_top),
++                  sky_texture,
++                  GPU_constant(&layer),
++                  &out[0].link,
++                  &out[1].link,
++                  &out[2].link);
++}
++
++}  // namespace nodes::node_shader_tex_terra_sky_cc
++
++void register_node_type_sh_tex_terra_sky()
++{
++  namespace file_ns = nodes::node_shader_tex_terra_sky_cc;
++
++  static bke::bNodeType ntype;
++  sh_node_type_base(&ntype, "ShaderNodeTexTerraSky"_ustr);
++  ntype.ui_name = "Terra Sky";
++  ntype.ui_description =
++      "All-in-one physical atmosphere and 3D-projected volumetric cloud environment map";
++  ntype.nclass = NODE_CLASS_TEXTURE;
++  ntype.declare = file_ns::node_declare;
++  ntype.default_width = bke::NodeWidth::_200;
++  ntype.gpu_fn = file_ns::node_shader_gpu_tex_terra_sky;
++  bke::node_register_type(ntype);
++}
++
++}  // namespace blender
