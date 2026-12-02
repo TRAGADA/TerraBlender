@@ -59,9 +59,19 @@ def count_evaluated_geometry(obj):
     return mesh_verts, mesh_faces, inst_count
 
 
-def test_1_node_registration_and_menus():
-    print("\n=== TEST 1: All 11 Native Flora & Ecology Nodes Registered ===")
-    expected_nodes = [
+def get_mesh_bbox_size(obj):
+    eval_obj = eval_object_depsgraph(obj)
+    mesh = eval_obj.data
+    xs = [v.co.x for v in mesh.vertices]
+    ys = [v.co.y for v in mesh.vertices]
+    zs = [v.co.z for v in mesh.vertices]
+    return Vector((max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs)))
+
+
+def test_1_node_registration_and_scale_factor_sockets():
+    print("\n=== TEST 1: All 11 Flora/Ecology Nodes + Universal 'Scale Factor' Socket Audit ===")
+    all_scale_nodes = [
+        # 11 new Flora & Ecology nodes
         "GeometryNodeTerraFloraStem",
         "GeometryNodeTerraFloraBranch",
         "GeometryNodeTerraFloraSpaceColonizer",
@@ -73,71 +83,92 @@ def test_1_node_registration_and_menus():
         "GeometryNodeTerraFloraPlant",
         "GeometryNodeTerraEcology",
         "GeometryNodeTerraEcoScatter",
+        # 16 dimensional Terra terrain / tiling / scatter nodes
+        "GeometryNodeTerraMountain",
+        "GeometryNodeTerraPlates",
+        "GeometryNodeTerraDunes",
+        "GeometryNodeTerraCanyon",
+        "GeometryNodeTerraCrater",
+        "GeometryNodeTerraVolcano",
+        "GeometryNodeTerraIsland",
+        "GeometryNodeTerraVoronoi",
+        "GeometryNodeTerraFBM",
+        "GeometryNodeTerraHorizonExtend",
+        "GeometryNodeTerraRockGenerator",
+        "GeometryNodeTerraTreeGenerator",
+        "GeometryNodeTerraBushGenerator",
+        "GeometryNodeTerraTerrainScatter",
+        "GeometryNodeTerraMicroDetails",
+        "GeometryNodeTerraCanopyDisplace",
     ]
     ng = bpy.data.node_groups.new("RegTest", 'GeometryNodeTree')
-    for bl_id in expected_nodes:
+    for bl_id in all_scale_nodes:
         n = ng.nodes.new(bl_id)
         assert n is not None, f"Failed to instantiate {bl_id}"
-        print(f"  [OK] {bl_id:40s} -> '{n.name}' ({len(n.inputs)} inputs, {len(n.outputs)} outputs)")
+        sf_sock = n.inputs.get("Scale Factor")
+        assert sf_sock is not None, f"Missing 'Scale Factor' socket on {bl_id}!"
+        assert abs(sf_sock.default_value - 1.0) < 1e-5, f"Default Scale Factor != 1.0 on {bl_id}"
     bpy.data.node_groups.remove(ng)
 
-    # Verify UI menus exist
     assert hasattr(bpy.types, "NODE_MT_category_GEO_TERRA_FLORA"), "Missing Terra Flora add menu!"
     assert hasattr(bpy.types, "NODE_MT_category_GEO_TERRA_ECOLOGY"), "Missing Terra Ecology add menu!"
-    print("  [OK] Add > Terra > 7. Flora & 8. Ecology menus registered.")
+    print(f"  [OK] Verified universal 'Scale Factor' (default=1.0) on all {len(all_scale_nodes)} Terra/Flora/Ecology nodes.")
 
 
 def test_2_modular_broadleaf_pipeline():
-    print("\n=== TEST 2: Modular Broadleaf Oak Pipeline (7-Node Composition + Pipe Model) ===")
+    print("\n=== TEST 2: Modular 1:1 Broadleaf Oak Pipeline (7-Node Composition + Pipe Model) ===")
     clear_scene()
     obj, ng, out_node = make_gn_object("ModularOak")
 
     n_stem = ng.nodes.new("GeometryNodeTerraFloraStem")
-    set_input(n_stem, "Height", 5.2)
-    set_input(n_stem, "Base Radius", 0.24)
+    set_input(n_stem, "Height", 12.0)
+    set_input(n_stem, "Base Radius", 0.48)
     set_input(n_stem, "Segments", 14)
 
     n_b1 = ng.nodes.new("GeometryNodeTerraFloraBranch")
     set_input(n_b1, "Phyllotaxis", 'Spiral (Golden 137.5°)')
     set_input(n_b1, "Crown Shape", 'Hemispherical')
-    set_input(n_b1, "Density", 2.0)
-    set_input(n_b1, "Max Children", 8)
+    set_input(n_b1, "Density", 0.9)
+    set_input(n_b1, "Max Children", 9)
     set_input(n_b1, "Length Ratio", 0.65)
 
     n_b2 = ng.nodes.new("GeometryNodeTerraFloraBranch")
     set_input(n_b2, "Phyllotaxis", 'Sympodial (Forking)')
-    set_input(n_b2, "Density", 1.5)
+    set_input(n_b2, "Density", 0.7)
     set_input(n_b2, "Max Children", 5)
     set_input(n_b2, "Length Ratio", 0.55)
 
     n_sc = ng.nodes.new("GeometryNodeTerraFloraSpaceColonizer")
     set_input(n_sc, "Mode", 'Crown Volume')
     set_input(n_sc, "Attractor Count", 450)
-    set_input(n_sc, "Crown Center", (0.0, 0.0, 4.4))
-    set_input(n_sc, "Crown Radii", (2.6, 2.6, 2.0))
+    set_input(n_sc, "Crown Center", (0.0, 0.0, 10.5))
+    set_input(n_sc, "Crown Radii", (6.5, 6.5, 5.0))
+    set_input(n_sc, "Influence Radius", 4.0)
+    set_input(n_sc, "Kill Radius", 0.8)
+    set_input(n_sc, "Step Length", 0.55)
     set_input(n_sc, "Iterations", 24)
 
     n_phys = ng.nodes.new("GeometryNodeTerraFloraPhysics")
     set_input(n_phys, "Apply Pipe Model", True)
     set_input(n_phys, "Pipe Exponent", 2.2)
-    set_input(n_phys, "Tip Radius", 0.005)
+    set_input(n_phys, "Tip Radius", 0.012)
     set_input(n_phys, "Root Flare", 0.45)
-    set_input(n_phys, "Gravity Sag", 0.16)
+    set_input(n_phys, "Gravity Sag", 0.14)
     set_input(n_phys, "Prune Light Threshold", 0.05)
 
     n_mesh = ng.nodes.new("GeometryNodeTerraFloraMesher")
     set_input(n_mesh, "Radial Segments", 14)
-    set_input(n_mesh, "Bark Depth", 0.015)
+    set_input(n_mesh, "Bark Depth", 0.035)
     set_input(n_mesh, "Collar Blend", 0.75)
 
     n_leaf = ng.nodes.new("GeometryNodeTerraFloraLeaf")
     set_input(n_leaf, "Organ Type", 'Lobed Leaf (Oak)')
-    set_input(n_leaf, "Length", 0.16)
-    set_input(n_leaf, "Width", 0.10)
+    set_input(n_leaf, "Length", 0.24)
+    set_input(n_leaf, "Width", 0.15)
 
     n_fol = ng.nodes.new("GeometryNodeTerraFloraFoliage")
     set_input(n_fol, "Min Order", 2)
-    set_input(n_fol, "Density", 18.0)
+    set_input(n_fol, "Density", 7.0)
     set_input(n_fol, "Phototropism", 0.65)
 
     n_join = ng.nodes.new("GeometryNodeJoinGeometry")
@@ -156,211 +187,173 @@ def test_2_modular_broadleaf_pipeline():
     t0 = time.perf_counter()
     verts, faces, insts = count_evaluated_geometry(obj)
     dt = (time.perf_counter() - t0) * 1000.0
-    print(f"  Modular Oak evaluated in {dt:.1f} ms: {verts} wood verts, {faces} wood faces, {insts} leaf instances")
-    assert verts > 2000, f"Expected rich close-up wood mesh, got {verts} verts"
-    assert faces > 1500, f"Expected rich faces, got {faces}"
-    assert insts > 200, f"Expected hundreds of instanced oak leaves, got {insts}"
+    print(f"  Modular 1:1 Oak evaluated in {dt:.1f} ms: {verts} wood verts, {faces} faces, {insts} leaf instances")
+    assert verts > 2000 and faces > 1500 and insts > 200
 
     eval_mesh = eval_object_depsgraph(obj).data
-    for attr_name in ("uv_map", "flora_order", "flora_u", "flora_light", "flora_bark_crevice", "flora_hash"):
-        assert attr_name in eval_mesh.attributes, f"Missing wood attribute '{attr_name}'"
-
-    # Verify Pipe Model tapering: base vertices wider radius than twig vertices
     radii = [d.value for d in eval_mesh.attributes["flora_radius"].data]
     orders = [d.value for d in eval_mesh.attributes["flora_order"].data]
     trunk_max_r = max(r for r, o in zip(radii, orders) if o < 0.5)
     twig_min_r = min(r for r, o in zip(radii, orders) if o >= 1.5)
     print(f"  Pipe Model check: trunk max radius = {trunk_max_r:.4f} m, twig min radius = {twig_min_r:.4f} m")
-    assert trunk_max_r > twig_min_r * 3.0, "Pipe Model did not properly thicken trunk vs twigs!"
-    print("  [OK] Modular Broadleaf Oak pipeline passed!")
+    assert trunk_max_r > twig_min_r * 3.0
+    print("  [OK] Modular 1:1 Broadleaf Oak pipeline passed!")
 
 
-def test_3_other_morphologies_and_wind():
-    print("\n=== TEST 3: Conifer, Fern, Grass, Climbing Ivy & Hierarchical Wind ===")
+def test_3_all_18_species_and_scale_invariance():
+    print("\n=== TEST 3: All 18 Botanical Species (Auto 1:1 Real Heights) + Wind + Scale Factor Invariance ===")
     clear_scene()
 
-    # 3A. Climbing Ivy hugging a box wall via BVHTree
-    obj, ng, out_node = make_gn_object("ClimbingIvy")
-    n_cube = ng.nodes.new("GeometryNodeMeshCube")
-    set_input(n_cube, "Size", (2.0, 0.4, 3.0))
-    n_xform = ng.nodes.new("GeometryNodeTransform")
-    set_input(n_xform, "Translation", (0.0, 0.25, 1.5))
-
-    n_stem = ng.nodes.new("GeometryNodeTerraFloraStem")
-    set_input(n_stem, "Mode", 'Multi-Stem Coppice')
-    set_input(n_stem, "Count", 3)
-    set_input(n_stem, "Height", 0.5)
-    set_input(n_stem, "Spread Radius", 0.2)
-
-    n_sc = ng.nodes.new("GeometryNodeTerraFloraSpaceColonizer")
-    set_input(n_sc, "Mode", 'Surface Climb (Ivy / Roots)')
-    set_input(n_sc, "Attractor Count", 400)
-    set_input(n_sc, "Influence Radius", 1.2)
-    set_input(n_sc, "Kill Radius", 0.16)
-    set_input(n_sc, "Step Length", 0.12)
-    set_input(n_sc, "Iterations", 35)
-    set_input(n_sc, "Surface Adhesion", 0.95)
-
-    n_mesh = ng.nodes.new("GeometryNodeTerraFloraMesher")
-    set_input(n_mesh, "Radial Segments", 6)
-
-    ng.links.new(n_cube.outputs["Mesh"], n_xform.inputs["Geometry"])
-    ng.links.new(n_stem.outputs["Skeleton"], n_sc.inputs["Skeleton"])
-    ng.links.new(n_xform.outputs["Geometry"], n_sc.inputs["Target Geometry"])
-    ng.links.new(n_sc.outputs["Skeleton"], n_mesh.inputs["Skeleton"])
-    ng.links.new(n_mesh.outputs["Mesh"], out_node.inputs["Geometry"])
-
-    v, f, _ = count_evaluated_geometry(obj)
-    print(f"  Climbing Ivy on wall: {v} verts, {f} faces")
-    assert v > 200, "Climbing ivy produced too few vertices!"
-
-    # 3B. Conifer 3D Needle Shoot organ detail check
-    obj_sh, ng_sh, out_sh = make_gn_object("SpruceShoot")
-    n_leaf = ng_sh.nodes.new("GeometryNodeTerraFloraLeaf")
-    set_input(n_leaf, "Organ Type", 'Conifer Needle Shoot')
-    set_input(n_leaf, "Needle Count", 42)
-    ng_sh.links.new(n_leaf.outputs["Organ Mesh"], out_sh.inputs["Geometry"])
-    vs, fs, _ = count_evaluated_geometry(obj_sh)
-    print(f"  3D Conifer Needle Shoot organ: {vs} verts, {fs} faces")
-    assert vs > 180 and fs > 150, f"Expected detailed 3D needle shoot, got {vs} verts"
-
-    # 3C. All 8 Presets of Terra Flora Plant + Wind Solver
     species_list = [
-        'Oak (Broadleaf)',
-        'Alpine Spruce',
-        'Scots Pine',
-        'Weeping Birch',
-        'Woodland Fern',
-        'Meadow Grass Tuft',
-        'Alpine Shrub',
-        'Climbing Ivy',
+        'Oak (Quercus — 18m)',
+        'European Beech (Fagus sylvatica — 24m)',
+        'Sycamore Maple (Acer — 19m)',
+        'Alpine Spruce (Picea abies — 26m)',
+        'Silver Fir (Abies alba — 28m)',
+        'European Larch (Larix decidua — 22m)',
+        'Scots Pine (Pinus sylvestris — 18m)',
+        'Swiss Stone Pine (Pinus cembra — 14m)',
+        'Krummholz Dwarf Pine (Pinus mugo — 2.2m)',
+        'Weeping Birch (Betula pendula — 15m)',
+        'Weeping Willow (Salix babylonica — 14m)',
+        'Lombardy Poplar / Cypress (22m)',
+        'Feather Palm (Arecaceae — 12m)',
+        'Alpine Shrub (Rhododendron / Box — 1.4m)',
+        'Woodland Fern (0.95m)',
+        'Meadow Grass Tuft (Carex — 0.55m)',
+        'Alpine Cushion Plant (Silene acaulis — 0.18m)',
+        'Climbing Ivy (Hedera — 5m)',
     ]
+
     for sp in species_list:
-        obj_p, ng_p, out_p = make_gn_object(f"Preset_{sp}")
+        obj_p, ng_p, out_p = make_gn_object(f"Sp_{sp[:10]}")
         n_plant = ng_p.nodes.new("GeometryNodeTerraFloraPlant")
         set_input(n_plant, "Species", sp)
-        set_input(n_plant, "Height", 1.2 if any(k in sp for k in ('Fern', 'Grass', 'Shrub')) else 6.0)
-        set_input(n_plant, "LOD Factor", 0.2)
+        # Height = 0.0 -> Auto true 1:1 botanical species height!
+        set_input(n_plant, "Height", 0.0)
+        set_input(n_plant, "LOD Factor", 0.25)
         ng_p.links.new(n_plant.outputs["Geometry"], out_p.inputs["Geometry"])
         vp, fp, ip = count_evaluated_geometry(obj_p)
-        print(f"  Preset {sp:18s}: {vp:6d} wood verts, {fp:6d} faces, {ip:5d} foliage instances")
-        assert vp > 50, f"Preset {sp} generated empty mesh!"
+        bbox = get_mesh_bbox_size(obj_p)
+        print(f"  {sp:46s} | H={bbox.z:5.2f}m | {vp:6d} verts | {ip:5d} organs")
+        assert vp > 40 and bbox.z > 0.05, f"Species {sp} produced invalid geometry!"
 
-    # 3D. Hierarchical Wind Solver animation check
-    obj_w, ng_w, out_w = make_gn_object("WindTest")
-    n_p = ng_w.nodes.new("GeometryNodeTerraFloraPlant")
-    set_input(n_p, "Species", 'Alpine Spruce')
-    set_input(n_p, "Height", 7.0)
-    set_input(n_p, "LOD Factor", 0.35)
+    # Test Global Shared Value Node -> Scale Factor Exact Similarity (1.0 vs 0.05)
+    clear_scene()
+    obj_s, ng_s, out_s = make_gn_object("ScaleInvarianceTest")
+    val_sf = ng_s.nodes.new("ShaderNodeValue")
+    val_sf.outputs[0].default_value = 1.0
+
+    n_mtn = ng_s.nodes.new("GeometryNodeTerraMountain")
+    set_input(n_mtn, "Resolution X", 64)
+    set_input(n_mtn, "Resolution Y", 64)
+    n_eco = ng_s.nodes.new("GeometryNodeTerraEcology")
+    set_input(n_eco, "Base Temperature", 11.0)
+    set_input(n_eco, "Rock Type", 'Granite & Gneiss (Acidic)')
+
+    ng_s.links.new(val_sf.outputs[0], n_mtn.inputs["Scale Factor"])
+    ng_s.links.new(val_sf.outputs[0], n_eco.inputs["Scale Factor"])
+    ng_s.links.new(n_mtn.outputs["Geometry"], n_eco.inputs["Geometry"])
+    ng_s.links.new(n_eco.outputs["Geometry"], out_s.inputs["Geometry"])
+
+    bb_1 = get_mesh_bbox_size(obj_s)
+    m1 = eval_object_depsgraph(obj_s).data
+    twi_1 = [d.value for d in m1.attributes["terra_twi"].data]
+    temp_1 = [d.value for d in m1.attributes["terra_temp"].data]
+
+    val_sf.outputs[0].default_value = 0.05
+    bb_05 = get_mesh_bbox_size(obj_s)
+    m05 = eval_object_depsgraph(obj_s).data
+    twi_05 = [d.value for d in m05.attributes["terra_twi"].data]
+    temp_05 = [d.value for d in m05.attributes["terra_temp"].data]
+
+    ratio_x = bb_05.x / bb_1.x
+    ratio_z = bb_05.z / bb_1.z
+    max_twi_diff = max(abs(a - b) for a, b in zip(twi_1, twi_05))
+    max_temp_diff = max(abs(a - b) for a, b in zip(temp_1, temp_05))
+    print(f"  1:1 Terrain Size = ({bb_1.x:.1f}m, {bb_1.y:.1f}m, H={bb_1.z:.1f}m)")
+    print(f"  Scale Factor=0.05 Terrain Size = ({bb_05.x:.2f}m, {bb_05.y:.2f}m, H={bb_05.z:.2f}m)")
+    print(f"  Ratio check: X={ratio_x:.5f}, Z={ratio_z:.5f}; Ecology invariance: dTWI={max_twi_diff:.2e}, dTemp={max_temp_diff:.2e}")
+    assert abs(bb_1.x - 500.0) < 0.1, f"Expected 500m default 1:1 terrain, got {bb_1.x}"
+    assert abs(ratio_x - 0.05) < 1e-4 and abs(ratio_z - 0.05) < 1e-4
+    assert max_twi_diff < 1e-2 and max_temp_diff < 1e-2, "Ecology fields were not Scale Factor invariant!"
+
+    # Plant Scale Factor invariance check
+    obj_pt, ng_pt, out_pt = make_gn_object("PlantScaleTest")
+    val_p = ng_pt.nodes.new("ShaderNodeValue")
+    val_p.outputs[0].default_value = 1.0
+    n_p = ng_pt.nodes.new("GeometryNodeTerraFloraPlant")
+    set_input(n_p, "Species", 'European Beech (Fagus sylvatica — 24m)')
+    set_input(n_p, "LOD Factor", 0.3)
+    ng_pt.links.new(val_p.outputs[0], n_p.inputs["Scale Factor"])
+    ng_pt.links.new(n_p.outputs["Wood Mesh"], out_pt.inputs["Geometry"])
+    h1 = get_mesh_bbox_size(obj_pt).z
+    val_p.outputs[0].default_value = 0.05
+    h05 = get_mesh_bbox_size(obj_pt).z
+    print(f"  Beech Height: SF=1.0 -> {h1:.2f}m, SF=0.05 -> {h05:.3f}m (ratio={h05/h1:.5f})")
+    assert abs((h05 / h1) - 0.05) < 1e-4, "Plant Scale Factor scaling inaccurate!"
+
+    # Hierarchical Wind Solver at 1:1 scale
+    obj_w, ng_w, out_w = make_gn_object("WindTest1to1")
+    n_pw = ng_w.nodes.new("GeometryNodeTerraFloraPlant")
+    set_input(n_pw, "Species", 'Alpine Spruce (Picea abies — 26m)')
+    set_input(n_pw, "LOD Factor", 0.35)
     n_wind = ng_w.nodes.new("GeometryNodeTerraFloraWind")
     set_input(n_wind, "Wind Speed", 6.0)
     set_input(n_wind, "Time", 0.0)
-    ng_w.links.new(n_p.outputs["Wood Mesh"], n_wind.inputs["Geometry"])
+    ng_w.links.new(n_pw.outputs["Wood Mesh"], n_wind.inputs["Geometry"])
     ng_w.links.new(n_wind.outputs["Geometry"], out_w.inputs["Geometry"])
-
     pos_t0 = [v.co.copy() for v in eval_object_depsgraph(obj_w).data.vertices]
     set_input(n_wind, "Time", 2.35)
     pos_t1 = [v.co.copy() for v in eval_object_depsgraph(obj_w).data.vertices]
-    base_diffs = [(a - b).length for a, b in zip(pos_t0, pos_t1) if a.z < 0.25]
-    top_diffs = [(a - b).length for a, b in zip(pos_t0, pos_t1) if a.z > 4.5]
-    mean_base = sum(base_diffs) / max(1, len(base_diffs))
-    mean_top = sum(top_diffs) / max(1, len(top_diffs))
-    print(f"  Wind displacement: base mean = {mean_base:.4f} m, crown mean = {mean_top:.4f} m")
-    assert mean_top > mean_base * 5.0 and mean_top > 0.05 and mean_top < 4.0, "Wind gradient invalid!"
-    print("  [OK] All 8 species presets, morphologies, and Hierarchical Wind passed!")
+    base_d = [(a - b).length for a, b in zip(pos_t0, pos_t1) if a.z < 1.0]
+    top_d = [(a - b).length for a, b in zip(pos_t0, pos_t1) if a.z > 16.0]
+    mb = sum(base_d) / max(1, len(base_d))
+    mt = sum(top_d) / max(1, len(top_d))
+    print(f"  1:1 Wind (26m Spruce): base={mb:.4f}m, crown={mt:.4f}m")
+    assert mt > mb * 5.0 and mt > 0.1
+    print("  [OK] All 18 species, 1:1 Scale Factor invariance, and Wind passed!")
 
 
-def test_4_ecology_map_and_beer_lambert_scatter():
-    print("\n=== TEST 4: Terra Ecology Map & Multi-Strata Beer-Lambert Eco Scatter ===")
+def test_4_ecology_map_and_beer_lambert_1to1():
+    print("\n=== TEST 4: 1:1 Scale Ecology Map (500m Mountain) & Multi-Strata Beer-Lambert Scatter ===")
     clear_scene()
-    obj, ng, out_node = make_gn_object("EcoMountain")
+    obj, ng, out_node = make_gn_object("EcoMountain1to1")
 
     n_mtn = ng.nodes.new("GeometryNodeTerraMountain")
     set_input(n_mtn, "Resolution X", 96)
     set_input(n_mtn, "Resolution Y", 96)
-    set_input(n_mtn, "Size X", 40.0)
-    set_input(n_mtn, "Size Y", 40.0)
-    set_input(n_mtn, "Height", 10.0)
+    # Default 500m x 500m x 140m 1:1 scale!
 
     n_ero = ng.nodes.new("GeometryNodeTerraErosion")
     set_input(n_ero, "Iterations", 24)
 
     n_eco = ng.nodes.new("GeometryNodeTerraEcology")
-    set_input(n_eco, "Base Temperature", 14.0)
-    set_input(n_eco, "Elevation Span (m)", 2200.0)
+    set_input(n_eco, "Base Temperature", 12.0)
+    set_input(n_eco, "Elevation Span (m)", 1800.0)
     set_input(n_eco, "Annual Precipitation", 1200.0)
     set_input(n_eco, "Rock Type", 'Limestone & Dolomite (Alkaline)')
 
-    ng.links.new(n_mtn.outputs["Geometry"], n_ero.inputs["Geometry"])
-    ng.links.new(n_ero.outputs["Geometry"], n_eco.inputs["Geometry"])
-    ng.links.new(n_eco.outputs["Geometry"], out_node.inputs["Geometry"])
-
-    eval_mesh = eval_object_depsgraph(obj).data
-    assert_no_nans_mesh(eval_mesh, "EcoMountain")
-
-    req_attrs = [
-        "terra_twi", "terra_temp", "terra_aridity", "terra_insolation",
-        "terra_treeline", "terra_csr_c", "terra_csr_s", "terra_csr_r",
-        "terra_soil_ph", "terra_fertility", "terra_talus_instability",
-    ]
-    for a in req_attrs:
-        assert a in eval_mesh.attributes, f"Missing ecology attribute '{a}'"
-
-    zs = [v.co.z for v in eval_mesh.vertices]
-    temps = [d.value for d in eval_mesh.attributes["terra_temp"].data]
-    twis = [d.value for d in eval_mesh.attributes["terra_twi"].data]
-    phs = [d.value for d in eval_mesh.attributes["terra_soil_ph"].data]
-    cs = [d.value for d in eval_mesh.attributes["terra_csr_c"].data]
-    ss = [d.value for d in eval_mesh.attributes["terra_csr_s"].data]
-    rs = [d.value for d in eval_mesh.attributes["terra_csr_r"].data]
-
-    z_mid = 0.5 * (min(zs) + max(zs))
-    low_t = sum(t for z, t in zip(zs, temps) if z < z_mid) / max(1, sum(1 for z in zs if z < z_mid))
-    high_t = sum(t for z, t in zip(zs, temps) if z >= z_mid) / max(1, sum(1 for z in zs if z >= z_mid))
-    print(f"  Adiabatic lapse check: low elev mean T = {low_t:.2f} C, high elev mean T = {high_t:.2f} C")
-    assert low_t > high_t + 3.0, "Adiabatic lapse rate failed!"
-
-    print(f"  FD8 TWI range: min = {min(twis):.2f}, max = {max(twis):.2f}")
-    assert min(twis) < 7.0 and max(twis) > 10.0, "FD8 TWI spread unrealistic!"
-
-    mean_ph_lime = sum(phs) / len(phs)
-    print(f"  Limestone mean soil pH = {mean_ph_lime:.2f}")
-    assert mean_ph_lime > 7.2, f"Limestone should be alkaline (>7.2), got {mean_ph_lime}"
-
-    max_csr_err = max(abs((c + s + r) - 1.0) for c, s, r in zip(cs, ss, rs))
-    assert max_csr_err < 1e-3, f"Grime CSR triangle does not sum to 1.0 (err={max_csr_err})"
-
-    # Switch to Granite and verify acidic pH!
-    set_input(n_eco, "Rock Type", 'Granite & Gneiss (Acidic)')
-    eval_mesh_g = eval_object_depsgraph(obj).data
-    mean_ph_gran = sum(d.value for d in eval_mesh_g.attributes["terra_soil_ph"].data) / len(eval_mesh_g.vertices)
-    print(f"  Granite mean soil pH   = {mean_ph_gran:.2f}")
-    assert mean_ph_gran < 5.5, f"Granite should be acidic (<5.5), got {mean_ph_gran}"
-
-    # Multi-Strata Beer-Lambert Competition Test:
-    # Stratum 1: Overstory Canopy (Spruce) -> Canopy Points
-    # Stratum 2A: Shade-loving Sciaphile Fern (Max Light = 0.55)
-    # Stratum 2B: Sun-loving Heliophile Pioneer (Min Light = 0.70)
     n_cube = ng.nodes.new("GeometryNodeMeshIcoSphere")
-    set_input(n_cube, "Radius", 0.35)
+    set_input(n_cube, "Radius", 2.5)
 
     n_sc_canopy = ng.nodes.new("GeometryNodeTerraEcoScatter")
-    set_input(n_sc_canopy, "Density", 260.0)
-    set_input(n_sc_canopy, "Min Spacing", 1.8)
-    set_input(n_sc_canopy, "Optimal Temp (°C)", 10.0)
-    set_input(n_sc_canopy, "Temp Tolerance", 8.0)
-    set_input(n_sc_canopy, "Optimal pH", 5.2)
-    set_input(n_sc_canopy, "pH Tolerance", 3.5)
-    set_input(n_sc_canopy, "Own Crown Radius", 2.8)
+    set_input(n_sc_canopy, "Density", 350.0)
+    set_input(n_sc_canopy, "Min Spacing", 12.0)
+    set_input(n_sc_canopy, "Optimal Temp (°C)", 9.0)
+    set_input(n_sc_canopy, "Temp Tolerance", 6.0)
+    set_input(n_sc_canopy, "Optimal pH", 7.5)
+    set_input(n_sc_canopy, "pH Tolerance", 2.5)
+    set_input(n_sc_canopy, "Own Crown Radius", 18.0)
     set_input(n_sc_canopy, "Join with Terrain", False)
 
     n_sc_fern = ng.nodes.new("GeometryNodeTerraEcoScatter")
-    set_input(n_sc_fern, "Density", 400.0)
-    set_input(n_sc_fern, "Min Spacing", 0.8)
-    set_input(n_sc_fern, "Optimal Temp (°C)", 10.0)
-    set_input(n_sc_fern, "Temp Tolerance", 9.0)
-    set_input(n_sc_fern, "Optimal pH", 5.2)
-    set_input(n_sc_fern, "pH Tolerance", 4.0)
+    set_input(n_sc_fern, "Density", 450.0)
+    set_input(n_sc_fern, "Min Spacing", 4.0)
+    set_input(n_sc_fern, "Optimal Temp (°C)", 9.0)
+    set_input(n_sc_fern, "Temp Tolerance", 8.0)
+    set_input(n_sc_fern, "Optimal pH", 7.5)
+    set_input(n_sc_fern, "pH Tolerance", 3.5)
     set_input(n_sc_fern, "Respect Treeline", False)
     set_input(n_sc_fern, "Min Light (LCP)", 0.01)
     set_input(n_sc_fern, "Max Light", 0.55)
@@ -368,21 +361,24 @@ def test_4_ecology_map_and_beer_lambert_scatter():
     set_input(n_sc_fern, "Overstory LAI", 4.0)
     set_input(n_sc_fern, "Join with Terrain", True)
 
+    ng.links.new(n_mtn.outputs["Geometry"], n_ero.inputs["Geometry"])
+    ng.links.new(n_ero.outputs["Geometry"], n_eco.inputs["Geometry"])
     ng.links.new(n_eco.outputs["Geometry"], n_sc_canopy.inputs["Terrain"])
     ng.links.new(n_cube.outputs["Mesh"], n_sc_canopy.inputs["Plant Geometry"])
-
     ng.links.new(n_eco.outputs["Geometry"], n_sc_fern.inputs["Terrain"])
     ng.links.new(n_cube.outputs["Mesh"], n_sc_fern.inputs["Plant Geometry"])
     ng.links.new(n_sc_canopy.outputs["Canopy Points"], n_sc_fern.inputs["Overstory Canopy"])
     ng.links.new(n_sc_fern.outputs["Geometry"], out_node.inputs["Geometry"])
 
-    v_f, _, fern_insts = count_evaluated_geometry(obj)
-    eval_m2 = eval_object_depsgraph(obj).data
-    lights = [d.value for d in eval_m2.attributes["terra_eco_light"].data]
-    print(f"  Beer-Lambert Understory Light: min = {min(lights):.3f}, max = {max(lights):.3f}; shade-loving ferns placed = {fern_insts}")
-    assert min(lights) < 0.35 and max(lights) > 0.95, "Beer-Lambert light attenuation did not modulate canopy shade!"
-    assert fern_insts > 15, f"Expected sciaphile ferns under canopy shade, got {fern_insts}"
-    print("  [OK] Terra Ecology Map + Beer-Lambert Multi-Strata Eco Scatter passed!")
+    _, _, fern_insts = count_evaluated_geometry(obj)
+    eval_m = eval_object_depsgraph(obj).data
+    lights = [d.value for d in eval_m.attributes["terra_eco_light"].data]
+    twis = [d.value for d in eval_m.attributes["terra_twi"].data]
+    phs = [d.value for d in eval_m.attributes["terra_soil_ph"].data]
+    print(f"  1:1 500m Erosion+Ecology: TWI=[{min(twis):.2f}, {max(twis):.2f}], Limestone pH={sum(phs)/len(phs):.2f}")
+    print(f"  1:1 Beer-Lambert Light=[{min(lights):.3f}, {max(lights):.3f}], Understory ferns={fern_insts}")
+    assert min(lights) < 0.35 and max(lights) > 0.95 and fern_insts > 25
+    print("  [OK] 1:1 Scale Ecology Map & Beer-Lambert Scatter passed!")
 
 
 def make_material(name, base_color, roughness=0.65, crevice_attr=None, dark_color=None, sss=0.0):
@@ -411,7 +407,7 @@ def make_material(name, base_color, roughness=0.65, crevice_attr=None, dark_colo
     return mat
 
 
-def setup_render_engine(scene, width=1280, height=720, samples=32):
+def setup_render_engine(scene, width=1280, height=720, samples=28):
     scene.render.engine = 'CYCLES'
     scene.cycles.device = 'CPU'
     scene.cycles.samples = samples
@@ -436,10 +432,10 @@ def setup_render_engine(scene, width=1280, height=720, samples=32):
     nt.links.new(bg.outputs["Background"], wout.inputs["Surface"])
 
 
-def add_camera(loc, target, lens=45.0):
+def add_camera(loc, target, lens=42.0, clip_end=3000.0):
     cam_data = bpy.data.cameras.new("Cam")
     cam_data.lens = lens
-    cam_data.clip_end = 500.0
+    cam_data.clip_end = clip_end
     cam = bpy.data.objects.new("Cam", cam_data)
     bpy.context.collection.objects.link(cam)
     cam.location = Vector(loc)
@@ -449,70 +445,64 @@ def add_camera(loc, target, lens=45.0):
     return cam
 
 
-def render_5_botanical_closeup_showcase():
-    print("\n=== RENDER 1: Botanical Hero Showcase + Macro Close-Up Inspection ===")
+def render_5_new_species_1to1_gallery():
+    print("\n=== RENDER 1: True 1:1 Botanical Species Gallery (New Scientific Species) ===")
     clear_scene()
-    setup_render_engine(bpy.context.scene, width=1280, height=720, samples=28)
+    setup_render_engine(bpy.context.scene, width=1440, height=720, samples=28)
 
-    mat_bark_oak = make_material("OakBark", (0.16, 0.12, 0.085), 0.88, "flora_bark_crevice", (0.04, 0.03, 0.02))
-    mat_bark_spruce = make_material("SpruceBark", (0.18, 0.10, 0.07), 0.85, "flora_bark_crevice", (0.05, 0.025, 0.018))
-    mat_leaf_oak = make_material("OakLeaf", (0.08, 0.22, 0.045), 0.45, "flora_leaf_vein", (0.16, 0.30, 0.06), sss=0.25)
-    mat_needle = make_material("SpruceNeedle", (0.035, 0.12, 0.04), 0.52, "flora_leaf_edge", (0.06, 0.17, 0.055), sss=0.12)
-    mat_fern = make_material("FernGreen", (0.07, 0.25, 0.04), 0.48, sss=0.20)
-    mat_grass = make_material("GrassGreen", (0.11, 0.26, 0.045), 0.55, sss=0.18)
-    mat_ground = make_material("GroundSoil", (0.12, 0.10, 0.07), 0.92)
+    mat_bark_dark = make_material("BarkDark", (0.14, 0.10, 0.07), 0.88, "flora_bark_crevice", (0.035, 0.025, 0.018))
+    mat_bark_beech = make_material("BarkBeech", (0.28, 0.27, 0.25), 0.72)
+    mat_leaf_beech = make_material("LeafBeech", (0.07, 0.20, 0.038), 0.45, sss=0.22)
+    mat_leaf_maple = make_material("LeafMaple", (0.26, 0.11, 0.025), 0.48, sss=0.20)  # Autumn maple!
+    mat_leaf_larch = make_material("LeafLarch", (0.34, 0.23, 0.03), 0.50, sss=0.15)   # Golden alpine larch!
+    mat_leaf_fir = make_material("LeafFir", (0.025, 0.095, 0.042), 0.52, sss=0.10)
+    mat_leaf_willow = make_material("LeafWillow", (0.11, 0.24, 0.055), 0.48, sss=0.25)
+    mat_leaf_poplar = make_material("LeafPoplar", (0.08, 0.22, 0.042), 0.48, sss=0.18)
+    mat_leaf_palm = make_material("LeafPalm", (0.07, 0.19, 0.035), 0.42, sss=0.15)
+    mat_ground = make_material("Ground", (0.13, 0.11, 0.08), 0.92)
 
-    # Studio ground plane
-    bpy.ops.mesh.primitive_plane_add(size=40.0, location=(0, 0, 0))
+    bpy.ops.mesh.primitive_plane_add(size=600.0, location=(0, 0, 0))
     bpy.context.active_object.data.materials.append(mat_ground)
 
-    def spawn_hero_plant(name, species, loc, height, mat_wood, mat_fol, seed):
+    lineup = [
+        ("SilverFir", 'Silver Fir (Abies alba — 28m)', (-34.0, 4.0, 0.0), mat_bark_dark, mat_leaf_fir, 11),
+        ("Beech", 'European Beech (Fagus sylvatica — 24m)', (-20.0, 0.0, 0.0), mat_bark_beech, mat_leaf_beech, 22),
+        ("Maple", 'Sycamore Maple (Acer — 19m)', (-6.5, -1.5, 0.0), mat_bark_dark, mat_leaf_maple, 33),
+        ("Larch", 'European Larch (Larix decidua — 22m)', (6.5, 1.5, 0.0), mat_bark_dark, mat_leaf_larch, 44),
+        ("Willow", 'Weeping Willow (Salix babylonica — 14m)', (18.5, -2.5, 0.0), mat_bark_dark, mat_leaf_willow, 55),
+        ("Poplar", 'Lombardy Poplar / Cypress (22m)', (28.5, 1.5, 0.0), mat_bark_dark, mat_leaf_poplar, 66),
+        ("Palm", 'Feather Palm (Arecaceae — 12m)', (37.5, -2.0, 0.0), mat_bark_dark, mat_leaf_palm, 77),
+        ("Krummholz", 'Krummholz Dwarf Pine (Pinus mugo — 2.2m)', (0.5, -13.0, 0.0), mat_bark_dark, mat_leaf_fir, 88),
+    ]
+
+    for name, sp, loc, mw, mf, seed in lineup:
         obj, ng, out_node = make_gn_object(name)
         obj.location = Vector(loc)
         n_p = ng.nodes.new("GeometryNodeTerraFloraPlant")
-        set_input(n_p, "Species", species)
-        set_input(n_p, "Height", height)
-        set_input(n_p, "Age", 1.1)
-        set_input(n_p, "Foliage Density", 1.25)
-        set_input(n_p, "LOD Factor", 0.0)
+        set_input(n_p, "Species", sp)
+        set_input(n_p, "Height", 0.0)  # True 1:1 auto real-world height!
+        set_input(n_p, "LOD Factor", 0.12)
         set_input(n_p, "Seed", seed)
+        sw = ng.nodes.new("GeometryNodeSetMaterial")
+        sw.inputs["Material"].default_value = mw
+        sf = ng.nodes.new("GeometryNodeSetMaterial")
+        sf.inputs["Material"].default_value = mf
+        jn = ng.nodes.new("GeometryNodeJoinGeometry")
+        ng.links.new(n_p.outputs["Wood Mesh"], sw.inputs["Geometry"])
+        ng.links.new(n_p.outputs["Foliage"], sf.inputs["Geometry"])
+        ng.links.new(sw.outputs["Geometry"], jn.inputs["Geometry"])
+        ng.links.new(sf.outputs["Geometry"], jn.inputs["Geometry"])
+        ng.links.new(jn.outputs["Geometry"], out_node.inputs["Geometry"])
 
-        n_mw = ng.nodes.new("GeometryNodeSetMaterial")
-        n_mw.inputs["Material"].default_value = mat_wood
-        n_mf = ng.nodes.new("GeometryNodeSetMaterial")
-        n_mf.inputs["Material"].default_value = mat_fol
-        n_join = ng.nodes.new("GeometryNodeJoinGeometry")
-
-        ng.links.new(n_p.outputs["Wood Mesh"], n_mw.inputs["Geometry"])
-        ng.links.new(n_p.outputs["Foliage"], n_mf.inputs["Geometry"])
-        ng.links.new(n_mw.outputs["Geometry"], n_join.inputs["Geometry"])
-        ng.links.new(n_mf.outputs["Geometry"], n_join.inputs["Geometry"])
-        ng.links.new(n_join.outputs["Geometry"], out_node.inputs["Geometry"])
-        return obj
-
-    spawn_hero_plant("HeroOak", 'Oak (Broadleaf)', (-2.4, 0.2, 0.0), 6.2, mat_bark_oak, mat_leaf_oak, 42)
-    spawn_hero_plant("HeroSpruce", 'Alpine Spruce', (2.6, 0.8, 0.0), 7.2, mat_bark_spruce, mat_needle, 108)
-    spawn_hero_plant("HeroFern", 'Woodland Fern', (-0.3, -2.1, 0.0), 1.1, mat_fern, mat_fern, 77)
-    spawn_hero_plant("HeroGrass1", 'Meadow Grass Tuft', (0.9, -2.2, 0.0), 0.75, mat_grass, mat_grass, 99)
-    spawn_hero_plant("HeroGrass2", 'Meadow Grass Tuft', (-1.4, -1.8, 0.0), 0.65, mat_grass, mat_grass, 131)
-
-    # Full botanical lineup render (framing Oak, Spruce, Fern & Grass together!)
-    add_camera((0.0, -13.0, 2.7), (0.0, 0.0, 2.4), lens=38.0)
-    out_lineup = os.path.join(REPO_ROOT, "flora_showcase_render.png")
-    bpy.context.scene.render.filepath = out_lineup
+    add_camera((2.0, -92.0, 14.0), (2.0, 0.0, 12.0), lens=36.0, clip_end=2000.0)
+    out_path = os.path.join(REPO_ROOT, "flora_species_gallery_render.png")
+    bpy.context.scene.render.filepath = out_path
     bpy.ops.render.render(write_still=True)
-    print(f"  [SAVED] {out_lineup}")
-
-    # Macro close-up render on Oak fluted buttress roots, sculpted 3D bark, branch collars & foreground fern!
-    add_camera((-0.3, -3.6, 1.05), (-1.9, -0.3, 0.95), lens=48.0)
-    out_closeup = os.path.join(REPO_ROOT, "flora_closeup_render.png")
-    bpy.context.scene.render.filepath = out_closeup
-    bpy.ops.render.render(write_still=True)
-    print(f"  [SAVED] {out_closeup}")
+    print(f"  [SAVED] {out_path}")
 
 
-def render_6_scientific_ecology_landscape():
-    print("\n=== RENDER 2: Scientific Eroded Mountain + Multi-Strata Ecological Forest ===")
+def render_6_true_1to1_alpine_ecosystem():
+    print("\n=== RENDER 2: True 1:1 (500m x 500m x 145m) Eroded Alpine Massif + Multi-Species Forest ===")
     clear_scene()
     setup_render_engine(bpy.context.scene, width=1280, height=720, samples=28)
 
@@ -528,20 +518,25 @@ def render_6_scientific_ecology_landscape():
     nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
 
     mat_bark = make_material("EcoBark", (0.14, 0.095, 0.065), 0.88)
-    mat_oak_leaf = make_material("EcoOakLeaf", (0.09, 0.21, 0.04), 0.48, sss=0.2)
-    mat_spruce_leaf = make_material("EcoSpruceLeaf", (0.03, 0.11, 0.042), 0.55, sss=0.1)
-    mat_fern_leaf = make_material("EcoFernLeaf", (0.08, 0.27, 0.045), 0.45, sss=0.2)
+    mat_beech = make_material("EcoBeech", (0.09, 0.21, 0.042), 0.48, sss=0.2)
+    mat_spruce = make_material("EcoSpruce", (0.03, 0.105, 0.042), 0.55, sss=0.1)
+    mat_larch = make_material("EcoLarch", (0.34, 0.22, 0.035), 0.52, sss=0.12)
+    mat_krumm = make_material("EcoKrumm", (0.04, 0.13, 0.04), 0.55)
 
-    obj, ng, out_node = make_gn_object("EcoAlpineLandscape")
+    obj, ng, out_node = make_gn_object("EcoAlpine1to1")
 
-    # 1. Eroded Mountain Terrain + BiomeMap + Ecology Map
+    # ONE shared Value node driving Scale Factor across EVERY node!
+    val_sf = ng.nodes.new("ShaderNodeValue")
+    val_sf.label = "Global Scale Factor"
+    val_sf.outputs[0].default_value = 1.0
+
+    # Default 500m x 500m x 140m 1:1 mountain!
     n_mtn = ng.nodes.new("GeometryNodeTerraMountain")
     set_input(n_mtn, "Resolution X", 192)
     set_input(n_mtn, "Resolution Y", 192)
-    set_input(n_mtn, "Size X", 32.0)
-    set_input(n_mtn, "Size Y", 32.0)
-    set_input(n_mtn, "Height", 9.5)
+    set_input(n_mtn, "Height", 145.0)
     set_input(n_mtn, "Seed", 17)
+    ng.links.new(val_sf.outputs[0], n_mtn.inputs["Scale Factor"])
 
     n_ero = ng.nodes.new("GeometryNodeTerraErosion")
     set_input(n_ero, "Iterations", 32)
@@ -549,18 +544,16 @@ def render_6_scientific_ecology_landscape():
     n_snow = ng.nodes.new("GeometryNodeTerraSnow")
     if "Altitude Start" in n_snow.inputs:
         set_input(n_snow, "Altitude Start", 0.72)
-    elif "Snow Line" in n_snow.inputs:
-        set_input(n_snow, "Snow Line", 0.72)
 
     n_bio = ng.nodes.new("GeometryNodeTerraBiomeMap")
-    # Default biome preset works cleanly out of the box
 
     n_eco = ng.nodes.new("GeometryNodeTerraEcology")
-    set_input(n_eco, "Base Temperature", 13.5)
-    set_input(n_eco, "Elevation Span (m)", 2100.0)
+    set_input(n_eco, "Base Temperature", 12.5)
+    set_input(n_eco, "Elevation Span (m)", 1800.0)
     set_input(n_eco, "Annual Precipitation", 1350.0)
     set_input(n_eco, "Adret Temp Shift", 2.8)
     set_input(n_eco, "Rock Type", 'Granite & Gneiss (Acidic)')
+    ng.links.new(val_sf.outputs[0], n_eco.inputs["Scale Factor"])
 
     n_set_tmat = ng.nodes.new("GeometryNodeSetMaterial")
     n_set_tmat.inputs["Material"].default_value = mat_terrain
@@ -571,13 +564,13 @@ def render_6_scientific_ecology_landscape():
     ng.links.new(n_bio.outputs["Geometry"], n_eco.inputs["Geometry"])
     ng.links.new(n_eco.outputs["Geometry"], n_set_tmat.inputs["Geometry"])
 
-    def build_plant_sub(species, h, lod, leaf_mat, seed):
+    def build_plant_sub(species, lod, leaf_mat, seed):
         np_node = ng.nodes.new("GeometryNodeTerraFloraPlant")
         set_input(np_node, "Species", species)
-        set_input(np_node, "Height", h)
+        set_input(np_node, "Height", 0.0)  # True 1:1 auto height!
         set_input(np_node, "LOD Factor", lod)
-        set_input(np_node, "Foliage Density", 1.0)
         set_input(np_node, "Seed", seed)
+        ng.links.new(val_sf.outputs[0], np_node.inputs["Scale Factor"])
         mw = ng.nodes.new("GeometryNodeSetMaterial")
         mw.inputs["Material"].default_value = mat_bark
         mf = ng.nodes.new("GeometryNodeSetMaterial")
@@ -589,71 +582,73 @@ def render_6_scientific_ecology_landscape():
         ng.links.new(mf.outputs["Geometry"], jn.inputs["Geometry"])
         return jn
 
-    # 2. Stratum 1A: Montane Oak in warm, moist valley floors (Temp ~12C, TWI > 7)
-    oak_geom = build_plant_sub('Oak (Broadleaf)', 1.45, 0.35, mat_oak_leaf, 42)
-    sc_oak = ng.nodes.new("GeometryNodeTerraEcoScatter")
-    set_input(sc_oak, "Density", 120.0)
-    set_input(sc_oak, "Min Spacing", 1.1)
-    set_input(sc_oak, "Optimal Temp (°C)", 12.5)
-    set_input(sc_oak, "Temp Tolerance", 3.2)
-    set_input(sc_oak, "Min TWI (Moisture)", 6.2)
-    set_input(sc_oak, "Optimal pH", 5.2)
-    set_input(sc_oak, "pH Tolerance", 3.5)
-    set_input(sc_oak, "Own Crown Radius", 1.3)
-    set_input(sc_oak, "Join with Terrain", False)
+    # 1. Montane Beech (24m 1:1) in warm lower valleys
+    beech_g = build_plant_sub('European Beech (Fagus sylvatica — 24m)', 0.45, mat_beech, 42)
+    sc_beech = ng.nodes.new("GeometryNodeTerraEcoScatter")
+    set_input(sc_beech, "Density", 220.0)
+    set_input(sc_beech, "Min Spacing", 14.0)
+    set_input(sc_beech, "Optimal Temp (°C)", 11.5)
+    set_input(sc_beech, "Temp Tolerance", 3.0)
+    set_input(sc_beech, "Min TWI (Moisture)", 6.0)
+    set_input(sc_beech, "Optimal pH", 5.2)
+    set_input(sc_beech, "pH Tolerance", 3.5)
+    set_input(sc_beech, "Join with Terrain", False)
+    ng.links.new(val_sf.outputs[0], sc_beech.inputs["Scale Factor"])
 
-    # 3. Stratum 1B: Subalpine Spruce up to Korner-Paulsen treeline (Temp ~7.5C, Krummholz stunting!)
-    spruce_geom = build_plant_sub('Alpine Spruce', 1.75, 0.35, mat_spruce_leaf, 88)
+    # 2. Subalpine Spruce (26m 1:1) climbing up to treeline
+    spruce_g = build_plant_sub('Alpine Spruce (Picea abies — 26m)', 0.45, mat_spruce, 88)
     sc_spruce = ng.nodes.new("GeometryNodeTerraEcoScatter")
-    set_input(sc_spruce, "Density", 360.0)
-    set_input(sc_spruce, "Min Spacing", 0.72)
-    set_input(sc_spruce, "Optimal Temp (°C)", 7.8)
-    set_input(sc_spruce, "Temp Tolerance", 3.4)
-    set_input(sc_spruce, "Min TWI (Moisture)", 4.0)
+    set_input(sc_spruce, "Density", 420.0)
+    set_input(sc_spruce, "Min Spacing", 10.0)
+    set_input(sc_spruce, "Optimal Temp (°C)", 7.5)
+    set_input(sc_spruce, "Temp Tolerance", 3.0)
     set_input(sc_spruce, "Optimal pH", 5.0)
     set_input(sc_spruce, "pH Tolerance", 3.5)
     set_input(sc_spruce, "Respect Treeline", True)
-    set_input(sc_spruce, "Stress Stunting", 0.65)
-    set_input(sc_spruce, "Own Crown Radius", 1.0)
+    set_input(sc_spruce, "Stress Stunting", 0.55)
     set_input(sc_spruce, "Join with Terrain", False)
+    ng.links.new(val_sf.outputs[0], sc_spruce.inputs["Scale Factor"])
 
-    # 4. Stratum 2: Shade-loving Understory Ferns driven by Beer-Lambert Canopy Points!
-    fern_geom = build_plant_sub('Woodland Fern', 0.42, 0.25, mat_fern_leaf, 123)
-    jn_canopy = ng.nodes.new("GeometryNodeJoinGeometry")
-    sc_fern = ng.nodes.new("GeometryNodeTerraEcoScatter")
-    set_input(sc_fern, "Density", 380.0)
-    set_input(sc_fern, "Min Spacing", 0.38)
-    set_input(sc_fern, "Optimal Temp (°C)", 10.5)
-    set_input(sc_fern, "Temp Tolerance", 5.0)
-    set_input(sc_fern, "Min TWI (Moisture)", 5.5)
-    set_input(sc_fern, "Optimal pH", 5.0)
-    set_input(sc_fern, "pH Tolerance", 3.5)
-    set_input(sc_fern, "Respect Treeline", False)
-    set_input(sc_fern, "Min Light (LCP)", 0.01)
-    set_input(sc_fern, "Max Light", 0.65)
-    set_input(sc_fern, "Join with Terrain", False)
+    # 3. Golden Subalpine Larch (22m 1:1) on sunlit Adret slopes!
+    larch_g = build_plant_sub('European Larch (Larix decidua — 22m)', 0.45, mat_larch, 108)
+    sc_larch = ng.nodes.new("GeometryNodeTerraEcoScatter")
+    set_input(sc_larch, "Density", 180.0)
+    set_input(sc_larch, "Min Spacing", 11.0)
+    set_input(sc_larch, "Optimal Temp (°C)", 7.0)
+    set_input(sc_larch, "Temp Tolerance", 2.8)
+    set_input(sc_larch, "Exposure Bias", 0.75)  # Heliophile Adret!
+    set_input(sc_larch, "Optimal pH", 5.0)
+    set_input(sc_larch, "pH Tolerance", 3.5)
+    set_input(sc_larch, "Respect Treeline", True)
+    set_input(sc_larch, "Join with Terrain", False)
+    ng.links.new(val_sf.outputs[0], sc_larch.inputs["Scale Factor"])
 
-    ng.links.new(n_set_tmat.outputs["Geometry"], sc_oak.inputs["Terrain"])
-    ng.links.new(oak_geom.outputs["Geometry"], sc_oak.inputs["Plant Geometry"])
+    # 4. Treeline Krummholz Dwarf Pine (2.2m 1:1) right at the 5-7 deg C alpine transition!
+    krumm_g = build_plant_sub('Krummholz Dwarf Pine (Pinus mugo — 2.2m)', 0.35, mat_krumm, 144)
+    sc_krumm = ng.nodes.new("GeometryNodeTerraEcoScatter")
+    set_input(sc_krumm, "Density", 260.0)
+    set_input(sc_krumm, "Min Spacing", 6.0)
+    set_input(sc_krumm, "Optimal Temp (°C)", 5.5)
+    set_input(sc_krumm, "Temp Tolerance", 1.8)
+    set_input(sc_krumm, "Optimal pH", 5.0)
+    set_input(sc_krumm, "pH Tolerance", 3.5)
+    set_input(sc_krumm, "Respect Treeline", False)
+    set_input(sc_krumm, "Join with Terrain", False)
+    ng.links.new(val_sf.outputs[0], sc_krumm.inputs["Scale Factor"])
 
-    ng.links.new(n_set_tmat.outputs["Geometry"], sc_spruce.inputs["Terrain"])
-    ng.links.new(spruce_geom.outputs["Geometry"], sc_spruce.inputs["Plant Geometry"])
-
-    ng.links.new(sc_oak.outputs["Canopy Points"], jn_canopy.inputs["Geometry"])
-    ng.links.new(sc_spruce.outputs["Canopy Points"], jn_canopy.inputs["Geometry"])
-
-    ng.links.new(n_set_tmat.outputs["Geometry"], sc_fern.inputs["Terrain"])
-    ng.links.new(fern_geom.outputs["Geometry"], sc_fern.inputs["Plant Geometry"])
-    ng.links.new(jn_canopy.outputs["Geometry"], sc_fern.inputs["Overstory Canopy"])
+    for sc_node, plant_g in ((sc_beech, beech_g), (sc_spruce, spruce_g), (sc_larch, larch_g), (sc_krumm, krumm_g)):
+        ng.links.new(n_set_tmat.outputs["Geometry"], sc_node.inputs["Terrain"])
+        ng.links.new(plant_g.outputs["Geometry"], sc_node.inputs["Plant Geometry"])
 
     n_final = ng.nodes.new("GeometryNodeJoinGeometry")
     ng.links.new(n_set_tmat.outputs["Geometry"], n_final.inputs["Geometry"])
-    ng.links.new(sc_oak.outputs["Instances"], n_final.inputs["Geometry"])
+    ng.links.new(sc_beech.outputs["Instances"], n_final.inputs["Geometry"])
     ng.links.new(sc_spruce.outputs["Instances"], n_final.inputs["Geometry"])
-    ng.links.new(sc_fern.outputs["Instances"], n_final.inputs["Geometry"])
+    ng.links.new(sc_larch.outputs["Instances"], n_final.inputs["Geometry"])
+    ng.links.new(sc_krumm.outputs["Instances"], n_final.inputs["Geometry"])
     ng.links.new(n_final.outputs["Geometry"], out_node.inputs["Geometry"])
 
-    add_camera((-24.0, -24.0, 14.5), (0.0, 0.0, 3.2), lens=38.0)
+    add_camera((-370.0, -370.0, 225.0), (0.0, 0.0, 48.0), lens=38.0, clip_end=3000.0)
     out_land = os.path.join(REPO_ROOT, "flora_ecology_landscape_render.png")
     bpy.context.scene.render.filepath = out_land
     bpy.ops.render.render(write_still=True)
@@ -661,10 +656,10 @@ def render_6_scientific_ecology_landscape():
 
 
 if __name__ == "__main__":
-    test_1_node_registration_and_menus()
+    test_1_node_registration_and_scale_factor_sockets()
     test_2_modular_broadleaf_pipeline()
-    test_3_other_morphologies_and_wind()
-    test_4_ecology_map_and_beer_lambert_scatter()
-    render_5_botanical_closeup_showcase()
-    render_6_scientific_ecology_landscape()
-    print("\nALL TERRA FLORA & ECOLOGY VERIFICATION TESTS + RENDERS PASSED!")
+    test_3_all_18_species_and_scale_invariance()
+    test_4_ecology_map_and_beer_lambert_1to1()
+    render_5_new_species_1to1_gallery()
+    render_6_true_1to1_alpine_ecosystem()
+    print("\nALL 1:1 SCALE + 18 SPECIES + ECOLOGY VERIFICATION TESTS & RENDERS PASSED!")

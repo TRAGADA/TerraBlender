@@ -112,10 +112,10 @@ index ebe58e12b9e..73511862646 100644
    nodes/node_geo_terra_scatter.cc
 diff --git a/source/blender/nodes/geometry/nodes/node_geo_terra_ecology.cc b/source/blender/nodes/geometry/nodes/node_geo_terra_ecology.cc
 new file mode 100644
-index 00000000000..cbc3d41084c
+index 00000000000..6f7faad4d37
 --- /dev/null
 +++ b/source/blender/nodes/geometry/nodes/node_geo_terra_ecology.cc
-@@ -0,0 +1,1157 @@
+@@ -0,0 +1,1177 @@
 +/* SPDX-FileCopyrightText: 2026 Blender Authors
 + *
 + * SPDX-License-Identifier: GPL-2.0-or-later */
@@ -230,10 +230,17 @@ index 00000000000..cbc3d41084c
 +  b.add_input<decl::Geometry>("Geometry"_ustr)
 +      .supported_type(GeometryComponent::Type::Mesh)
 +      .description("Terrain mesh to analyze ecologically");
++  b.add_input<decl::Float>("Scale Factor"_ustr)
++      .default_value(1.0f)
++      .min(0.001f)
++      .max(100.0f)
++      .description(
++          "Global world scale multiplier (1.0 = 1:1 real-world meters; plug a shared Value node "
++          "across all Terra & Flora nodes)");
 +
 +  auto &clim = b.add_panel("Macro-Climate & Altitude"_ustr).default_closed(false);
 +  clim.add_input<decl::Float>("Base Temperature"_ustr)
-+      .default_value(13.0f)
++      .default_value(10.5f)
 +      .min(-20.0f)
 +      .max(38.0f)
 +      .description("Mean annual temperature (deg C) at terrain lowest elevation");
@@ -243,10 +250,12 @@ index 00000000000..cbc3d41084c
 +      .max(5000.0f)
 +      .description("Annual precipitation P_ann in mm/year (Whittaker / Holdridge)");
 +  clim.add_input<decl::Float>("Elevation Span (m)"_ustr)
-+      .default_value(2000.0f)
-+      .min(10.0f)
++      .default_value(0.0f)
++      .min(0.0f)
 +      .max(6000.0f)
-+      .description("Real-world altitude range (m) mapped across terrain min-to-max height");
++      .description(
++          "Real-world altitude range in meters across terrain relief (0.0 = Auto true 1:1 "
++          "altitude directly from terrain Z / Scale Factor)");
 +  clim.add_input<decl::Float>("Lapse Rate"_ustr)
 +      .default_value(0.65f)
 +      .min(0.30f)
@@ -314,9 +323,10 @@ index 00000000000..cbc3d41084c
 +static void ecology_map_exec(GeoNodeExecParams params)
 +{
 +  bke::GeometrySet geo = params.extract_input<bke::GeometrySet>("Geometry"_ustr);
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
 +  const float base_temp = params.extract_input<float>("Base Temperature"_ustr);
 +  const float p_ann = std::max(10.0f, params.extract_input<float>("Annual Precipitation"_ustr));
-+  const float elev_span = std::max(1.0f, params.extract_input<float>("Elevation Span (m)"_ustr));
++  const float elev_span_in = std::max(0.0f, params.extract_input<float>("Elevation Span (m)"_ustr));
 +  const float lapse_rate = params.extract_input<float>("Lapse Rate"_ustr);
 +  const float sun_az = params.extract_input<float>("Sun Azimuth"_ustr);
 +  const float sun_el = std::clamp(params.extract_input<float>("Sun Elevation"_ustr), 0.05f, 1.55f);
@@ -383,13 +393,14 @@ index 00000000000..cbc3d41084c
 +    return h_grid.data[a] > h_grid.data[b];
 +  });
 +
-+  const float cell_w = std::max(1e-4f, 0.5f * (info.dx + info.dy));
-+  /* Scale terrain cell size to realistic hydrological meters using elev_span ratio. */
++  const float cell_w = std::max(1e-6f * sf, 0.5f * (info.dx + info.dy));
++  /* True 1:1 real-world meters via Scale Factor (or optional custom Elevation Span override). */
 +  const float2 h_mm = h_grid.calc_min_max();
-+  const float h_span = std::max(1e-4f, h_mm.y - h_mm.x);
-+  const float meters_per_unit = elev_span / h_span;
-+  const float dx_m = std::max(0.25f, info.dx * meters_per_unit);
-+  const float dy_m = std::max(0.25f, info.dy * meters_per_unit);
++  const float h_span = std::max(1e-5f * sf, h_mm.y - h_mm.x);
++  const float elev_span = (elev_span_in > 1e-4f) ? elev_span_in : (h_span / sf);
++  const float meters_per_unit = (elev_span_in > 1e-4f) ? (elev_span_in / h_span) : (1.0f / sf);
++  const float dx_m = std::max(0.05f, info.dx * meters_per_unit);
++  const float dy_m = std::max(0.05f, info.dy * meters_per_unit);
 +  const float cell_area_m2 = dx_m * dy_m;
 +  const float cell_width_m = 0.5f * (dx_m + dy_m);
 +
@@ -418,8 +429,9 @@ index 00000000000..cbc3d41084c
 +        continue;
 +      }
 +      const float dz = z0 - h_grid.at(nx_i, ny_i);
-+      if (dz > 1e-6f) {
-+        const float slope_k = dz / (cell_w * kDistScale[k]);
++      /* Use dimensionless slope threshold so FD8 routing is strictly Scale-Factor invariant! */
++      const float slope_k = dz / (cell_w * kDistScale[k]);
++      if (slope_k > 1e-5f) {
 +        const float w = std::pow(slope_k, fd8_exp) * kContourW[k];
 +        weights[k] = w;
 +        w_sum += w;
@@ -635,9 +647,16 @@ index 00000000000..cbc3d41084c
 +      .description("Procedural plant mesh, Flora Plant, or Instances collection of variants");
 +  b.add_input<decl::Geometry>("Overstory Canopy"_ustr)
 +      .description("Optional higher-stratum Canopy Points or Instances for Beer-Lambert shading");
-+  b.add_input<decl::Float>("Density"_ustr).default_value(200.0f).min(0.0f).max(50000.0f);
-+  b.add_input<decl::Float>("Min Spacing"_ustr).default_value(0.55f).min(0.01f).max(50.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Density"_ustr).default_value(350.0f).min(0.0f).max(50000.0f);
++  b.add_input<decl::Float>("Min Spacing"_ustr).default_value(5.5f).min(0.01f).max(200.0f).subtype(PROP_DISTANCE);
 +  b.add_input<decl::Float>("Clumping"_ustr).default_value(0.35f).min(0.0f).max(1.0f).subtype(PROP_FACTOR);
++  b.add_input<decl::Float>("Scale Factor"_ustr)
++      .default_value(1.0f)
++      .min(0.001f)
++      .max(100.0f)
++      .description(
++          "Global world scale multiplier (1.0 = 1:1 real-world meters; scales spacing, crown "
++          "radii, and sink depth uniformly)");
 +  b.add_input<decl::Int>("Seed"_ustr).default_value(707);
 +
 +  auto &niche = b.add_panel("Ecological Niche (Climate & Soil)"_ustr).default_closed(false);
@@ -677,9 +696,9 @@ index 00000000000..cbc3d41084c
 +      .max(1.2f)
 +      .description("Beer-Lambert extinction k (0.75-0.90 planophile broadleaf, 0.35-0.55 conifer)");
 +  light.add_input<decl::Float>("Overstory Crown Radius"_ustr)
-+      .default_value(1.4f)
++      .default_value(6.0f)
 +      .min(0.05f)
-+      .max(25.0f)
++      .max(50.0f)
 +      .subtype(PROP_DISTANCE);
 +  light.add_input<decl::Float>("Overstory LAI"_ustr)
 +      .default_value(3.8f)
@@ -687,9 +706,9 @@ index 00000000000..cbc3d41084c
 +      .max(10.0f)
 +      .description("Leaf Area Index of overstory canopy crowns");
 +  light.add_input<decl::Float>("Own Crown Radius"_ustr)
-+      .default_value(1.2f)
++      .default_value(4.5f)
 +      .min(0.02f)
-+      .max(20.0f)
++      .max(50.0f)
 +      .subtype(PROP_DISTANCE)
 +      .description("Crown radius emitted onto Canopy Points output for lower forest strata");
 +
@@ -712,7 +731,7 @@ index 00000000000..cbc3d41084c
 +      .subtype(PROP_FACTOR)
 +      .description("Stunts plant size near ecological niche margins and treeline (Krummholz)");
 +  xform.add_input<decl::Float>("Align to Normal"_ustr).default_value(0.18f).min(0.0f).max(1.0f).subtype(PROP_FACTOR);
-+  xform.add_input<decl::Float>("Sink Depth"_ustr).default_value(0.03f).min(-1.0f).max(2.0f).subtype(PROP_DISTANCE);
++  xform.add_input<decl::Float>("Sink Depth"_ustr).default_value(0.20f).min(-2.0f).max(5.0f).subtype(PROP_DISTANCE);
 +  xform.add_input<decl::Int>("Max Instances"_ustr).default_value(15000).min(1).max(200000);
 +  xform.add_input<decl::Bool>("Join with Terrain"_ustr).default_value(true);
 +
@@ -732,8 +751,9 @@ index 00000000000..cbc3d41084c
 +  bke::GeometrySet plant_geo = params.extract_input<bke::GeometrySet>("Plant Geometry"_ustr);
 +  bke::GeometrySet canopy_geo = params.extract_input<bke::GeometrySet>("Overstory Canopy"_ustr);
 +
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
 +  const float density = std::max(0.0f, params.extract_input<float>("Density"_ustr));
-+  const float min_spacing = std::max(0.005f, params.extract_input<float>("Min Spacing"_ustr));
++  const float min_spacing = std::max(0.002f, params.extract_input<float>("Min Spacing"_ustr) * sf);
 +  const float clumping = std::clamp(params.extract_input<float>("Clumping"_ustr), 0.0f, 1.0f);
 +  const int seed = params.extract_input<int>("Seed"_ustr);
 +
@@ -750,9 +770,9 @@ index 00000000000..cbc3d41084c
 +  const float min_light = std::clamp(params.extract_input<float>("Min Light (LCP)"_ustr), 0.0f, 1.0f);
 +  const float max_light = std::clamp(params.extract_input<float>("Max Light"_ustr), min_light, 1.0f);
 +  const float ext_k = std::clamp(params.extract_input<float>("Canopy Extinction k"_ustr), 0.05f, 2.0f);
-+  const float over_crown_r = std::max(0.05f, params.extract_input<float>("Overstory Crown Radius"_ustr));
++  const float over_crown_r = std::max(0.005f, params.extract_input<float>("Overstory Crown Radius"_ustr) * sf);
 +  const float over_lai = std::max(0.05f, params.extract_input<float>("Overstory LAI"_ustr));
-+  const float own_crown_r = std::max(0.02f, params.extract_input<float>("Own Crown Radius"_ustr));
++  const float own_crown_r = std::max(0.005f, params.extract_input<float>("Own Crown Radius"_ustr) * sf);
 +
 +  const float min_slope = params.extract_input<float>("Min Slope"_ustr);
 +  const float max_slope = std::max(min_slope, params.extract_input<float>("Max Slope"_ustr));
@@ -766,7 +786,7 @@ index 00000000000..cbc3d41084c
 +  const float scale_max = std::max(scale_min, params.extract_input<float>("Scale Max"_ustr));
 +  const float stress_stunt = std::clamp(params.extract_input<float>("Stress Stunting"_ustr), 0.0f, 1.0f);
 +  const float align_normal = std::clamp(params.extract_input<float>("Align to Normal"_ustr), 0.0f, 1.0f);
-+  const float sink_depth = params.extract_input<float>("Sink Depth"_ustr);
++  const float sink_depth = params.extract_input<float>("Sink Depth"_ustr) * sf;
 +  const int max_inst = std::clamp(params.extract_input<int>("Max Instances"_ustr), 1, 200000);
 +  const bool join_terrain = params.extract_input<bool>("Join with Terrain"_ustr);
 +
@@ -1273,12 +1293,180 @@ index 00000000000..cbc3d41084c
 +NOD_REGISTER_NODE(register_eco_scatter)
 +
 +}  // namespace blender::nodes::node_geo_terra_ecology_cc
+diff --git a/source/blender/nodes/geometry/nodes/node_geo_terra_erosion.cc b/source/blender/nodes/geometry/nodes/node_geo_terra_erosion.cc
+index b386fdb50f7..ad4c65058a5 100644
+--- a/source/blender/nodes/geometry/nodes/node_geo_terra_erosion.cc
++++ b/source/blender/nodes/geometry/nodes/node_geo_terra_erosion.cc
+@@ -871,16 +871,37 @@ static void erosion_exec(GeoNodeExecParams params)
+   }
+ 
+   TerraGrid2D bedrock = extract_heightfield_from_mesh(*mesh);
+-  const TerraGridInfo &info = bedrock.info;
++  const TerraGridInfo orig_info = bedrock.info;
++
++  /* Scale-invariant normalization: run hydraulic physics in 10m reference span so erosion
++   * dynamics, CFL stability, and gully morphology are strictly invariant to terrain size & Scale Factor! */
++  const float world_scale = std::max(1e-4f, 0.05f * (orig_info.size_x() + orig_info.size_y()));
++  const float inv_world_scale = 1.0f / world_scale;
++  TerraGridInfo norm_info = orig_info;
++  norm_info.min_x *= inv_world_scale;
++  norm_info.max_x *= inv_world_scale;
++  norm_info.min_y *= inv_world_scale;
++  norm_info.max_y *= inv_world_scale;
++  norm_info.dx *= inv_world_scale;
++  norm_info.dy *= inv_world_scale;
++  bedrock.info = norm_info;
++  if (std::abs(world_scale - 1.0f) > 1e-5f) {
++    threading::parallel_for(IndexRange(orig_info.size()), 4096, [&](const IndexRange r) {
++      for (const int64_t i : r) {
++        bedrock.data[i] *= inv_world_scale;
++      }
++    });
++  }
+ 
+-  TerraGrid2D deposits(info, 0.0f);
+-  TerraGrid2D wear(info, 0.0f);
+-  TerraGrid2D flow(info, 0.0f);
+-  TerraGrid2D water(info, 0.0f);
++  TerraGrid2D deposits(norm_info, 0.0f);
++  TerraGrid2D wear(norm_info, 0.0f);
++  TerraGrid2D flow(norm_info, 0.0f);
++  TerraGrid2D water(norm_info, 0.0f);
+ 
+-  const TerraGrid2D rain_grid = evaluate_field_to_grid(*mesh, info, rain_field, 0.0f, 10.0f);
+-  const TerraGrid2D hardness_grid = evaluate_field_to_grid(*mesh, info, hardness_field, 0.0f, 1.0f);
+-  const TerraGrid2D mask_grid = evaluate_field_to_grid(*mesh, info, mask_field, 0.0f, 1.0f);
++  const TerraGrid2D rain_grid = evaluate_field_to_grid(*mesh, orig_info, rain_field, 0.0f, 10.0f);
++  const TerraGrid2D hardness_grid = evaluate_field_to_grid(
++      *mesh, orig_info, hardness_field, 0.0f, 1.0f);
++  const TerraGrid2D mask_grid = evaluate_field_to_grid(*mesh, orig_info, mask_field, 0.0f, 1.0f);
+ 
+   if (solver_mode == ErosionSolverMode::Droplets) {
+     run_droplet_solver(bedrock,
+@@ -956,12 +977,17 @@ static void erosion_exec(GeoNodeExecParams params)
+                              bank_talus);
+   }
+ 
+-  TerraGrid2D final_h(info, 0.0f);
+-  threading::parallel_for(IndexRange(info.size()), 1024, [&](const IndexRange r) {
++  TerraGrid2D final_h(orig_info, 0.0f);
++  threading::parallel_for(IndexRange(orig_info.size()), 4096, [&](const IndexRange r) {
+     for (const int64_t i : r) {
+-      final_h.data[i] = bedrock.data[i] + deposits.data[i];
++      final_h.data[i] = (bedrock.data[i] + deposits.data[i]) * world_scale;
++      water.data[i] *= world_scale;
+     }
+   });
++  wear.info = orig_info;
++  deposits.info = orig_info;
++  flow.info = orig_info;
++  water.info = orig_info;
+ 
+   normalize_grid_percentile(wear);
+   normalize_grid_percentile(deposits);
+diff --git a/source/blender/nodes/geometry/nodes/node_geo_terra_extras.cc b/source/blender/nodes/geometry/nodes/node_geo_terra_extras.cc
+index 0971b1afdf0..ccb0886a897 100644
+--- a/source/blender/nodes/geometry/nodes/node_geo_terra_extras.cc
++++ b/source/blender/nodes/geometry/nodes/node_geo_terra_extras.cc
+@@ -52,15 +52,20 @@ static void voronoi_declare(NodeDeclarationBuilder &b)
+   b.add_input<decl::Menu>("Mode"_ustr).static_items(voronoi_mode_items).optional_label();
+   b.add_input<decl::Int>("Resolution"_ustr).default_value(256).min(16).max(4096);
+   b.add_input<decl::Float>("Scale"_ustr).default_value(4.0f).min(0.1f).max(100.0f);
+-  b.add_input<decl::Float>("Amplitude"_ustr).default_value(2.2f).min(0.0f).max(1000.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Amplitude"_ustr).default_value(110.0f).min(0.0f).max(5000.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Scale Factor"_ustr)
++      .default_value(1.0f)
++      .min(0.001f)
++      .max(100.0f)
++      .description("Global world scale multiplier (1.0 = 1:1 real-world meters)");
+   b.add_input<decl::Float>("Jitter"_ustr).default_value(0.85f).min(0.0f).max(1.0f).subtype(PROP_FACTOR);
+   b.add_input<decl::Float>("Smoothness"_ustr).default_value(0.25f).min(0.0f).max(1.0f).subtype(PROP_FACTOR);
+   b.add_input<decl::Int>("Octaves"_ustr).default_value(2).min(1).max(6);
+   b.add_input<decl::Int>("Seed"_ustr).default_value(7);
+ 
+   auto &bounds = b.add_panel("Bounds & Position"_ustr).default_closed(true);
+-  bounds.add_input<decl::Float>("Size X"_ustr).default_value(10.0f).min(0.1f).max(10000.0f).subtype(PROP_DISTANCE);
+-  bounds.add_input<decl::Float>("Size Y"_ustr).default_value(10.0f).min(0.1f).max(10000.0f).subtype(PROP_DISTANCE);
++  bounds.add_input<decl::Float>("Size X"_ustr).default_value(500.0f).min(0.1f).max(50000.0f).subtype(PROP_DISTANCE);
++  bounds.add_input<decl::Float>("Size Y"_ustr).default_value(500.0f).min(0.1f).max(50000.0f).subtype(PROP_DISTANCE);
+   bounds.add_input<decl::Float>("Offset X"_ustr).default_value(0.0f).subtype(PROP_DISTANCE);
+   bounds.add_input<decl::Float>("Offset Y"_ustr).default_value(0.0f).subtype(PROP_DISTANCE);
+ 
+@@ -74,14 +79,15 @@ static void voronoi_exec(GeoNodeExecParams params)
+   bke::GeometrySet geo = params.extract_input<bke::GeometrySet>("Geometry"_ustr);
+   const auto mode = params.extract_input<VoronoiMode>("Mode"_ustr);
+   const int res = std::clamp(params.extract_input<int>("Resolution"_ustr), 16, 4096);
+-  const float size_x = std::max(0.1f, params.extract_input<float>("Size X"_ustr));
+-  const float size_y = std::max(0.1f, params.extract_input<float>("Size Y"_ustr));
+-  const float offset_x = params.extract_input<float>("Offset X"_ustr);
+-  const float offset_y = params.extract_input<float>("Offset Y"_ustr);
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
++  const float size_x = std::max(0.01f, params.extract_input<float>("Size X"_ustr) * sf);
++  const float size_y = std::max(0.01f, params.extract_input<float>("Size Y"_ustr) * sf);
++  const float offset_x = params.extract_input<float>("Offset X"_ustr) * sf;
++  const float offset_y = params.extract_input<float>("Offset Y"_ustr) * sf;
+   const float scale = std::max(0.1f, params.extract_input<float>("Scale"_ustr));
+   const float jitter = std::clamp(params.extract_input<float>("Jitter"_ustr), 0.0f, 1.0f);
+   const float smoothness = std::clamp(params.extract_input<float>("Smoothness"_ustr), 0.0f, 1.0f);
+-  const float amp = params.extract_input<float>("Amplitude"_ustr);
++  const float amp = params.extract_input<float>("Amplitude"_ustr) * sf;
+   const int octaves = std::clamp(params.extract_input<int>("Octaves"_ustr), 1, 6);
+   const uint32_t seed = uint32_t(params.extract_input<int>("Seed"_ustr));
+ 
+@@ -190,7 +196,12 @@ static void fbm_declare(NodeDeclarationBuilder &b)
+   b.add_input<decl::Menu>("Mode"_ustr).static_items(fbm_mode_items).optional_label();
+   b.add_input<decl::Int>("Resolution"_ustr).default_value(256).min(16).max(4096);
+   b.add_input<decl::Float>("Scale"_ustr).default_value(3.0f).min(0.1f).max(100.0f);
+-  b.add_input<decl::Float>("Amplitude"_ustr).default_value(2.5f).min(0.0f).max(1000.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Amplitude"_ustr).default_value(125.0f).min(0.0f).max(5000.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Scale Factor"_ustr)
++      .default_value(1.0f)
++      .min(0.001f)
++      .max(100.0f)
++      .description("Global world scale multiplier (1.0 = 1:1 real-world meters)");
+   b.add_input<decl::Int>("Octaves"_ustr).default_value(6).min(1).max(12);
+   b.add_input<decl::Float>("Lacunarity"_ustr).default_value(2.05f).min(1.1f).max(4.0f);
+   b.add_input<decl::Float>("Gain"_ustr).default_value(0.5f).min(0.1f).max(0.95f).subtype(PROP_FACTOR);
+@@ -198,8 +209,8 @@ static void fbm_declare(NodeDeclarationBuilder &b)
+   b.add_input<decl::Int>("Seed"_ustr).default_value(13);
+ 
+   auto &bounds = b.add_panel("Bounds & Position"_ustr).default_closed(true);
+-  bounds.add_input<decl::Float>("Size X"_ustr).default_value(10.0f).min(0.1f).max(10000.0f).subtype(PROP_DISTANCE);
+-  bounds.add_input<decl::Float>("Size Y"_ustr).default_value(10.0f).min(0.1f).max(10000.0f).subtype(PROP_DISTANCE);
++  bounds.add_input<decl::Float>("Size X"_ustr).default_value(500.0f).min(0.1f).max(50000.0f).subtype(PROP_DISTANCE);
++  bounds.add_input<decl::Float>("Size Y"_ustr).default_value(500.0f).min(0.1f).max(50000.0f).subtype(PROP_DISTANCE);
+   bounds.add_input<decl::Float>("Offset X"_ustr).default_value(0.0f).subtype(PROP_DISTANCE);
+   bounds.add_input<decl::Float>("Offset Y"_ustr).default_value(0.0f).subtype(PROP_DISTANCE);
+ 
+@@ -213,16 +224,17 @@ static void fbm_exec(GeoNodeExecParams params)
+   bke::GeometrySet geo = params.extract_input<bke::GeometrySet>("Geometry"_ustr);
+   const auto mode = params.extract_input<FbmMode>("Mode"_ustr);
+   const int res = std::clamp(params.extract_input<int>("Resolution"_ustr), 16, 4096);
+-  const float size_x = std::max(0.1f, params.extract_input<float>("Size X"_ustr));
+-  const float size_y = std::max(0.1f, params.extract_input<float>("Size Y"_ustr));
+-  const float offset_x = params.extract_input<float>("Offset X"_ustr);
+-  const float offset_y = params.extract_input<float>("Offset Y"_ustr);
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
++  const float size_x = std::max(0.01f, params.extract_input<float>("Size X"_ustr) * sf);
++  const float size_y = std::max(0.01f, params.extract_input<float>("Size Y"_ustr) * sf);
++  const float offset_x = params.extract_input<float>("Offset X"_ustr) * sf;
++  const float offset_y = params.extract_input<float>("Offset Y"_ustr) * sf;
+   const float scale = std::max(0.1f, params.extract_input<float>("Scale"_ustr));
+   const int octaves = std::clamp(params.extract_input<int>("Octaves"_ustr), 1, 12);
+   const float lacunarity = std::clamp(params.extract_input<float>("Lacunarity"_ustr), 1.1f, 4.0f);
+   const float gain = std::clamp(params.extract_input<float>("Gain"_ustr), 0.1f, 0.95f);
+   const float warp = std::max(0.0f, params.extract_input<float>("Warp"_ustr));
+-  const float amp = params.extract_input<float>("Amplitude"_ustr);
++  const float amp = params.extract_input<float>("Amplitude"_ustr) * sf;
+   const uint32_t seed = uint32_t(params.extract_input<int>("Seed"_ustr));
+ 
+   bool had_existing = false;
 diff --git a/source/blender/nodes/geometry/nodes/node_geo_terra_flora_common.cc b/source/blender/nodes/geometry/nodes/node_geo_terra_flora_common.cc
 new file mode 100644
-index 00000000000..1d6ce97eb28
+index 00000000000..8ba41e4e0ea
 --- /dev/null
 +++ b/source/blender/nodes/geometry/nodes/node_geo_terra_flora_common.cc
-@@ -0,0 +1,3386 @@
+@@ -0,0 +1,4179 @@
 +/* SPDX-FileCopyrightText: 2026 Blender Authors
 + *
 + * SPDX-License-Identifier: GPL-2.0-or-later */
@@ -2723,13 +2911,16 @@ index 00000000000..1d6ce97eb28
 +        seg_dirs[k] = (seg_lens[k] > 1e-6f) ? (d / seg_lens[k]) : float3(0.0f, 0.0f, 1.0f);
 +      }
 +
-+      /* Trunk (order 0) resists gravity sagging strongly unless very slender/grass. */
-+      const float order_stiffness = (s.order == 0) ? 4.0f : 1.0f;
++      /* Trunk (order 0) resists gravity sagging strongly (reaction wood) unless very slender/grass. */
++      const float order_stiffness = (s.order == 0) ? 18.0f : ((s.order == 1) ? 2.2f : 1.0f);
++      const float sf = std::max(1e-3f, p.scale_factor);
++      const float sf2 = sf * sf;
++      const float sf4 = sf2 * sf2;
 +      float cum_sag_angle = 0.0f;
 +      float cum_wind_angle = 0.0f;
 +
 +      for (int k = 0; k < np - 1; ++k) {
-+        const float r = std::max(0.004f, s.radii[k]);
++        const float r = std::max(0.004f * sf, s.radii[k]);
 +        const float I_sec = (kPi * 0.25f) * (r * r * r * r);
 +        const float ds = seg_lens[k];
 +
@@ -2739,7 +2930,7 @@ index 00000000000..1d6ce97eb28
 +          /* Horizontal cantilever moment lever = horizontal projection of tangent. */
 +          const float horiz_factor = std::sqrt(std::max(0.0f, 1.0f - d.z * d.z));
 +          const float raw_kappa = (distal_w[k] * ds * horiz_factor * p.gravity_sag) /
-+                                  (E_mod * order_stiffness * (I_sec + 1e-7f)) * 1e-4f;
++                                  (E_mod * order_stiffness * (I_sec + 1e-7f * sf4)) * 1e-4f;
 +          const float d_theta = 0.28f * std::tanh(raw_kappa * 3.5f);
 +          cum_sag_angle = std::clamp(cum_sag_angle + d_theta, -1.25f, 1.25f);
 +
@@ -2750,7 +2941,8 @@ index 00000000000..1d6ce97eb28
 +        }
 +
 +        if (do_wind) {
-+          const float wind_lever = ds / (E_mod * (r * r + 0.002f)) * p.wind_strength * 0.008f;
++          const float wind_lever = (ds * sf) / (E_mod * (r * r + 0.002f * sf2)) * p.wind_strength *
++                                   0.008f;
 +          cum_wind_angle = std::clamp(cum_wind_angle + 0.25f * std::tanh(wind_lever), 0.0f, 1.15f);
 +          const float3 w_axis = math::cross(d, wind_dir);
 +          if (math::length_squared(w_axis) > 1e-8f) {
@@ -4084,8 +4276,51 @@ index 00000000000..1d6ce97eb28
 +}
 +
 +/* =========================================================================
-+ * 8. ONE-NODE MULTI-SPECIES COMPOSER (8 Hero Botanical Presets)
++ * 8. ONE-NODE MULTI-SPECIES COMPOSER (18 Scientific Botanical Presets — 1:1 Scale)
 + * ========================================================================= */
++
++float get_species_default_height(const PlantSpeciesPreset species)
++{
++  switch (species) {
++    case PlantSpeciesPreset::OakBroadleaf:
++      return 18.0f;
++    case PlantSpeciesPreset::AlpineSpruce:
++      return 26.0f;
++    case PlantSpeciesPreset::ScotsPine:
++      return 18.0f;
++    case PlantSpeciesPreset::WeepingBirch:
++      return 15.0f;
++    case PlantSpeciesPreset::WoodlandFern:
++      return 0.95f;
++    case PlantSpeciesPreset::MeadowGrass:
++      return 0.55f;
++    case PlantSpeciesPreset::AlpineShrub:
++      return 1.40f;
++    case PlantSpeciesPreset::ClimbingIvy:
++      return 5.0f;
++    case PlantSpeciesPreset::EuropeanBeech:
++      return 24.0f;
++    case PlantSpeciesPreset::SilverFir:
++      return 28.0f;
++    case PlantSpeciesPreset::EuropeanLarch:
++      return 22.0f;
++    case PlantSpeciesPreset::SwissStonePine:
++      return 14.0f;
++    case PlantSpeciesPreset::KrummholzPine:
++      return 2.2f;
++    case PlantSpeciesPreset::SycamoreMaple:
++      return 19.0f;
++    case PlantSpeciesPreset::WeepingWillow:
++      return 14.0f;
++    case PlantSpeciesPreset::LombardyPoplar:
++      return 22.0f;
++    case PlantSpeciesPreset::FeatherPalm:
++      return 12.0f;
++    case PlantSpeciesPreset::AlpineCushion:
++      return 0.18f;
++  }
++  return 16.0f;
++}
 +
 +PlantPresetResult generate_plant_preset(const PlantSpeciesPreset species,
 +                                        const float height_in,
@@ -4093,12 +4328,18 @@ index 00000000000..1d6ce97eb28
 +                                        const float foliage_density_in,
 +                                        const float lod_factor,
 +                                        const int seed,
-+                                        const Mesh *climb_target)
++                                        const Mesh *climb_target,
++                                        const float scale_factor_in)
 +{
 +  PlantPresetResult res;
++  const float sf = std::clamp(scale_factor_in, 0.001f, 100.0f);
 +  const float age = std::clamp(age_in, 0.15f, 1.5f);
-+  const float H = std::max(0.15f, height_in * (0.45f + 0.55f * age));
++  /* height_in <= 0 automatically uses exact 1:1 botanical species height in meters! */
++  const float base_h = (height_in > 1e-4f) ? height_in : get_species_default_height(species);
++  const float H = std::max(0.08f, base_h * (0.45f + 0.55f * age));
 +  const float f_dens = std::max(0.0f, foliage_density_in);
++  /* Keeps organ instance counts fast and lush across 1m shrubs through 28m giants! */
++  const float tall_dens_norm = std::min(1.0f, 12.5f / std::max(1.0f, H));
 +
 +  MesherParams mp;
 +  mp.lod_factor = lod_factor;
@@ -4110,6 +4351,7 @@ index 00000000000..1d6ce97eb28
 +  FoliageDistributeParams fp;
 +  fp.lod_factor = lod_factor;
 +  fp.seed = seed + 500;
++  fp.max_instances = 45000;
 +
 +  bool generate_foliage = (f_dens > 1e-4f);
 +
@@ -4281,7 +4523,7 @@ index 00000000000..1d6ce97eb28
 +      mp.bark_scale = 10.0f;
 +
 +      op.type = OrganType::ConiferShoot;
-+      op.length = std::clamp(H * 0.036f, 0.12f, 0.28f);
++      op.length = std::clamp(H * 0.028f, 0.14f, 0.52f);
 +      op.needle_count = int(math::interpolate(40.0f, 16.0f, lod_factor));
 +      op.needle_length = op.length * 0.24f;
 +
@@ -4355,7 +4597,7 @@ index 00000000000..1d6ce97eb28
 +      mp.bark_scale = 8.0f;
 +
 +      op.type = OrganType::ConiferShoot;
-+      op.length = std::clamp(H * 0.032f, 0.11f, 0.24f);
++      op.length = std::clamp(H * 0.026f, 0.12f, 0.44f);
 +      op.needle_count = int(math::interpolate(34.0f, 14.0f, lod_factor));
 +      op.needle_length = op.length * 0.36f; /* Long pine needles */
 +
@@ -4386,11 +4628,11 @@ index 00000000000..1d6ce97eb28
 +      b1.order_filter = 0;
 +      b1.phyllotaxis = PhyllotaxisMode::SpiralGolden;
 +      b1.crown_shape = CrownShape::Flame;
-+      b1.density = 2.6f / std::max(1.0f, H * 0.15f);
-+      b1.max_children = 16;
++      b1.density = 1.9f;
++      b1.max_children = 20;
 +      b1.start_ratio = 0.28f;
 +      b1.end_ratio = 0.96f;
-+      b1.length_ratio = 0.36f;
++      b1.length_ratio = 0.38f;
 +      b1.pitch_base = 0.85f;
 +      b1.pitch_tip = 0.42f;
 +      b1.gravitropism = 0.15f;
@@ -4403,11 +4645,11 @@ index 00000000000..1d6ce97eb28
 +      BranchParams b2;
 +      b2.order_filter = 1;
 +      b2.phyllotaxis = PhyllotaxisMode::SpiralGolden;
-+      b2.density = 3.0f / std::max(1.0f, H * 0.14f);
-+      b2.max_children = 7;
-+      b2.start_ratio = 0.25f;
++      b2.density = 2.2f;
++      b2.max_children = 9;
++      b2.start_ratio = 0.22f;
 +      b2.end_ratio = 0.98f;
-+      b2.length_ratio = 0.58f;
++      b2.length_ratio = 0.60f;
 +      b2.pitch_base = 0.75f;
 +      b2.pitch_tip = 0.55f;
 +      b2.gravitropism = -0.65f; /* Strong weeping droop! */
@@ -4417,9 +4659,9 @@ index 00000000000..1d6ce97eb28
 +      propagate_branches(res.skeleton, b2);
 +
 +      PhysicsParams pp;
-+      pp.tip_radius = 0.0025f;
++      pp.tip_radius = std::max(0.003f, H * 0.0005f);
 +      pp.pipe_exponent = 2.15f;
-+      pp.gravity_sag = 0.45f; /* Strong elastic drooping on thin birch twigs */
++      pp.gravity_sag = 0.35f; /* Strong elastic drooping on thin birch twigs */
 +      apply_botanical_physics(res.skeleton, pp);
 +
 +      mp.radial_segments = 12;
@@ -4427,13 +4669,13 @@ index 00000000000..1d6ce97eb28
 +      mp.bark_scale = 12.0f;
 +
 +      op.type = OrganType::Broadleaf;
-+      op.length = std::clamp(H * 0.018f, 0.06f, 0.14f);
++      op.length = std::clamp(H * 0.018f, 0.08f, 0.18f);
 +      op.width = op.length * 0.72f;
 +      op.serration = 0.18f;
 +      op.serration_teeth = 10;
 +
 +      fp.min_order = 2;
-+      fp.density = 24.0f * f_dens;
++      fp.density = 28.0f * f_dens;
 +      fp.phototropism = 0.45f;
 +      fp.droop = 0.35f;
 +      break;
@@ -4643,21 +4885,760 @@ index 00000000000..1d6ce97eb28
 +      op.lobe_depth = 0.38f;
 +
 +      fp.min_order = 0;
-+      fp.density = 18.0f * f_dens;
++      fp.density = 18.0f * f_dens * tall_dens_norm;
 +      fp.phototropism = 0.78f;
 +      break;
 +    }
++
++    case PlantSpeciesPreset::EuropeanBeech: {
++      /* Fagus sylvatica: tall smooth silvery trunk, ascending sympodial crown, dense planophile canopy. */
++      StemParams sp;
++      sp.mode = StemMode::SingleTrunk;
++      sp.height = H * 0.78f;
++      sp.base_radius = H * 0.036f;
++      sp.tip_radius = H * 0.008f;
++      sp.segments = 16;
++      sp.curvature = 0.05f;
++      sp.gravitropism = 0.45f;
++      sp.noise_strength = 0.12f;
++      sp.noise_scale = 0.35f;
++      sp.seed = seed;
++      res.skeleton = generate_stems(sp);
++
++      BranchParams b1;
++      b1.order_filter = 0;
++      b1.phyllotaxis = PhyllotaxisMode::SpiralGolden;
++      b1.crown_shape = CrownShape::Spherical;
++      b1.density = 1.6f;
++      b1.max_children = 14;
++      b1.start_ratio = 0.36f;
++      b1.end_ratio = 0.96f;
++      b1.length_ratio = 0.56f;
++      b1.pitch_base = 0.82f; /* Strongly ascending V-shaped beech scaffold limbs */
++      b1.pitch_tip = 0.42f;
++      b1.gravitropism = 0.25f;
++      b1.plagiotropism = 0.18f;
++      b1.noise_strength = 0.18f;
++      b1.segments = 10;
++      b1.seed = seed + 101;
++      propagate_branches(res.skeleton, b1);
++
++      BranchParams b2 = b1;
++      b2.order_filter = 1;
++      b2.phyllotaxis = PhyllotaxisMode::Distichous;
++      b2.density = 1.8f;
++      b2.max_children = 9;
++      b2.start_ratio = 0.22f;
++      b2.end_ratio = 0.98f;
++      b2.length_ratio = 0.50f;
++      b2.pitch_base = 0.68f;
++      b2.pitch_tip = 0.40f;
++      b2.plagiotropism = 0.42f;
++      b2.segments = 6;
++      b2.seed = seed + 107;
++      propagate_branches(res.skeleton, b2);
++
++      SpaceColonizeParams sc;
++      sc.mode = ColonizeMode::CrownVolume;
++      sc.attractor_count = int(math::interpolate(900.0f, 220.0f, lod_factor));
++      sc.crown_center = float3(0.0f, 0.0f, H * 0.66f);
++      sc.crown_radii = float3(H * 0.38f, H * 0.38f, H * 0.36f);
++      sc.influence_radius = H * 0.28f;
++      sc.kill_radius = H * 0.055f;
++      sc.step_length = H * 0.038f;
++      sc.iterations = 26;
++      sc.max_new_nodes = 1400;
++      sc.tropism_strength = 0.15f;
++      sc.seed = seed + 113;
++      run_space_colonization(res.skeleton, sc);
++
++      PhysicsParams pp;
++      pp.tip_radius = std::max(0.004f, H * 0.0010f);
++      pp.pipe_exponent = 2.25f;
++      pp.root_flare_amp = 0.42f;
++      pp.root_flare_height = H * 0.12f;
++      pp.prune_light_threshold = 0.05f;
++      pp.gravity_sag = 0.10f;
++      apply_botanical_physics(res.skeleton, pp);
++
++      mp.radial_segments = 16;
++      mp.root_flare_amp = 0.36f;
++      mp.buttress_lobes = 0.32f;
++      mp.buttress_count = 5;
++      mp.collar_blend = 0.72f;
++      mp.bark_depth = H * 0.0007f; /* Smooth thin silvery beech bark! */
++      mp.bark_scale = 6.0f;
++
++      op.type = OrganType::Broadleaf;
++      op.length = std::clamp(H * 0.026f, 0.14f, 0.42f);
++      op.width = op.length * 0.66f;
++      op.serration = 0.08f;
++
++      fp.min_order = 2;
++      fp.phyllotaxis = PhyllotaxisMode::Distichous;
++      fp.density = 36.0f * f_dens * tall_dens_norm;
++      fp.phototropism = 0.85f; /* Planophile horizontal leaf mosaic (k ~ 0.85)! */
++      break;
++    }
++
++    case PlantSpeciesPreset::SilverFir: {
++      /* Abies alba: tall straight spire with horizontal pectinate boughs & tabular "stork's nest" apex. */
++      StemParams sp;
++      sp.mode = StemMode::SingleTrunk;
++      sp.height = H;
++      sp.base_radius = H * 0.024f;
++      sp.tip_radius = 0.008f;
++      sp.segments = 18;
++      sp.curvature = 0.015f;
++      sp.gravitropism = 0.92f;
++      sp.noise_strength = 0.04f;
++      sp.seed = seed;
++      res.skeleton = generate_stems(sp);
++
++      BranchParams b1;
++      b1.order_filter = 0;
++      b1.phyllotaxis = PhyllotaxisMode::Whorled;
++      b1.whorl_count = 5;
++      b1.crown_shape = CrownShape::Cylindrical; /* Flat-topped mature fir crown */
++      b1.density = 2.4f / std::max(1.0f, H * 0.13f);
++      b1.max_children = 68;
++      b1.start_ratio = 0.18f;
++      b1.end_ratio = 0.99f;
++      b1.length_ratio = 0.28f;
++      b1.pitch_base = 1.55f; /* Horizontal tabular boughs */
++      b1.pitch_tip = 1.15f;
++      b1.plagiotropism = 0.72f;
++      b1.gravitropism = 0.04f; /* Slight upturned tips */
++      b1.noise_strength = 0.08f;
++      b1.segments = 7;
++      b1.seed = seed + 127;
++      propagate_branches(res.skeleton, b1);
++
++      BranchParams b2;
++      b2.order_filter = 1;
++      b2.phyllotaxis = PhyllotaxisMode::Distichous;
++      b2.crown_shape = CrownShape::Tapered;
++      b2.density = 2.2f;
++      b2.max_children = 10;
++      b2.start_ratio = 0.15f;
++      b2.end_ratio = 0.95f;
++      b2.length_ratio = 0.42f;
++      b2.pitch_base = 0.92f;
++      b2.pitch_tip = 0.48f;
++      b2.plagiotropism = 0.65f;
++      b2.segments = 4;
++      b2.seed = seed + 131;
++      propagate_branches(res.skeleton, b2);
++
++      PhysicsParams pp;
++      pp.tip_radius = std::max(0.004f, H * 0.0006f);
++      pp.pipe_exponent = 2.18f;
++      pp.root_flare_amp = 0.32f;
++      pp.root_flare_height = H * 0.08f;
++      pp.gravity_sag = 0.10f;
++      apply_botanical_physics(res.skeleton, pp);
++
++      mp.radial_segments = 14;
++      mp.bark_depth = H * 0.0012f;
++
++      op.type = OrganType::ConiferShoot;
++      op.length = std::clamp(H * 0.028f, 0.20f, 0.62f);
++      op.needle_count = int(math::interpolate(36.0f, 14.0f, lod_factor));
++      op.needle_length = op.length * 0.28f;
++
++      fp.min_order = 1;
++      fp.phyllotaxis = PhyllotaxisMode::Distichous; /* Flat pectinate needle sprays */
++      fp.density = 24.0f * f_dens * tall_dens_norm;
++      fp.pitch_angle = 0.85f;
++      fp.phototropism = 0.65f;
++      break;
++    }
++
++    case PlantSpeciesPreset::EuropeanLarch: {
++      /* Larix decidua: light airy subalpine deciduous conifer with weeping lateral shoots. */
++      StemParams sp;
++      sp.mode = StemMode::SingleTrunk;
++      sp.height = H;
++      sp.base_radius = H * 0.028f;
++      sp.tip_radius = 0.006f;
++      sp.segments = 16;
++      sp.curvature = 0.05f;
++      sp.gravitropism = 0.82f;
++      sp.noise_strength = 0.09f;
++      sp.seed = seed;
++      res.skeleton = generate_stems(sp);
++
++      BranchParams b1;
++      b1.order_filter = 0;
++      b1.phyllotaxis = PhyllotaxisMode::Whorled;
++      b1.whorl_count = 4;
++      b1.crown_shape = CrownShape::Conical;
++      b1.density = 1.0f;
++      b1.max_children = 52;
++      b1.start_ratio = 0.16f;
++      b1.end_ratio = 0.97f;
++      b1.length_ratio = 0.36f;
++      b1.pitch_base = 1.48f;
++      b1.pitch_tip = 0.68f;
++      b1.plagiotropism = 0.35f;
++      b1.gravitropism = -0.04f;
++      b1.upward_roll = 0.38f; /* Classic curved-up larch bough tips */
++      b1.noise_strength = 0.16f;
++      b1.segments = 8;
++      b1.seed = seed + 137;
++      propagate_branches(res.skeleton, b1);
++
++      BranchParams b2;
++      b2.order_filter = 1;
++      b2.phyllotaxis = PhyllotaxisMode::Distichous;
++      b2.density = 2.0f;
++      b2.max_children = 10;
++      b2.start_ratio = 0.16f;
++      b2.end_ratio = 0.96f;
++      b2.length_ratio = 0.42f;
++      b2.pitch_base = 1.05f;
++      b2.gravitropism = -0.58f; /* Graceful pendulous larch branchlets! */
++      b2.segments = 5;
++      b2.seed = seed + 139;
++      propagate_branches(res.skeleton, b2);
++
++      PhysicsParams pp;
++      pp.tip_radius = std::max(0.003f, H * 0.0006f);
++      pp.pipe_exponent = 2.15f;
++      pp.gravity_sag = 0.28f;
++      apply_botanical_physics(res.skeleton, pp);
++
++      mp.radial_segments = 12;
++      mp.bark_depth = H * 0.0022f; /* Deeply furrowed larch bark */
++
++      op.type = OrganType::ConiferShoot;
++      op.length = std::clamp(H * 0.026f, 0.18f, 0.55f);
++      op.needle_count = int(math::interpolate(32.0f, 14.0f, lod_factor));
++      op.needle_length = op.length * 0.25f;
++
++      fp.min_order = 1;
++      fp.density = 22.0f * f_dens * tall_dens_norm;
++      fp.droop = 0.35f;
++      fp.phototropism = 0.30f;
++      break;
++    }
++
++    case PlantSpeciesPreset::SwissStonePine: {
++      /* Pinus cembra: rugged high-subalpine candelabra pine with thick gnarled ascending limbs. */
++      StemParams sp;
++      sp.mode = StemMode::SingleTrunk;
++      sp.height = H * 0.88f;
++      sp.base_radius = H * 0.044f;
++      sp.tip_radius = H * 0.015f;
++      sp.segments = 15;
++      sp.curvature = 0.14f;
++      sp.gravitropism = 0.38f;
++      sp.noise_strength = 0.28f;
++      sp.seed = seed;
++      res.skeleton = generate_stems(sp);
++
++      BranchParams b1;
++      b1.order_filter = 0;
++      b1.phyllotaxis = PhyllotaxisMode::Whorled;
++      b1.whorl_count = 3;
++      b1.crown_shape = CrownShape::Spherical;
++      b1.density = 2.4f / std::max(1.0f, H * 0.14f);
++      b1.max_children = 24;
++      b1.start_ratio = 0.28f;
++      b1.end_ratio = 0.98f;
++      b1.length_ratio = 0.42f;
++      b1.pitch_base = 1.15f;
++      b1.pitch_tip = 0.42f;
++      b1.gravitropism = 0.48f; /* Upturned candelabra arms! */
++      b1.noise_strength = 0.32f;
++      b1.segments = 8;
++      b1.seed = seed + 149;
++      propagate_branches(res.skeleton, b1);
++
++      BranchParams b2;
++      b2.order_filter = 1;
++      b2.phyllotaxis = PhyllotaxisMode::Sympodial;
++      b2.density = 2.0f / std::max(1.0f, H * 0.14f);
++      b2.max_children = 6;
++      b2.start_ratio = 0.30f;
++      b2.end_ratio = 0.98f;
++      b2.length_ratio = 0.46f;
++      b2.gravitropism = 0.35f;
++      b2.noise_strength = 0.28f;
++      b2.segments = 5;
++      b2.seed = seed + 151;
++      propagate_branches(res.skeleton, b2);
++
++      PhysicsParams pp;
++      pp.tip_radius = std::max(0.005f, H * 0.0014f);
++      pp.pipe_exponent = 2.25f;
++      pp.root_flare_amp = 0.50f;
++      pp.gravity_sag = 0.08f;
++      apply_botanical_physics(res.skeleton, pp);
++
++      mp.radial_segments = 14;
++      mp.bark_depth = H * 0.0028f;
++      mp.buttress_lobes = 0.45f;
++
++      op.type = OrganType::ConiferShoot;
++      op.length = std::clamp(H * 0.028f, 0.14f, 0.40f);
++      op.needle_count = int(math::interpolate(38.0f, 16.0f, lod_factor));
++      op.needle_length = op.length * 0.42f; /* Dense long 5-needle cembra tufts */
++
++      fp.min_order = 2;
++      fp.start_u = 0.30f;
++      fp.density = 24.0f * f_dens * tall_dens_norm;
++      fp.phototropism = 0.45f;
++      break;
++    }
++
++    case PlantSpeciesPreset::KrummholzPine: {
++      /* Pinus mugo / Korner-Paulsen treeline Krummholz: prostrate wind-sculpted twisted stems! */
++      StemParams sp;
++      sp.mode = StemMode::MultiStemCoppice;
++      sp.count = 7;
++      sp.height = H * 1.15f;
++      sp.height_var = 0.28f;
++      sp.base_radius = H * 0.045f;
++      sp.tip_radius = H * 0.010f;
++      sp.spread_radius = H * 0.25f;
++      sp.splay_angle = 1.15f; /* Nearly horizontal sprawling stems */
++      sp.curvature = -0.35f;  /* Curves back up at the tips */
++      sp.gravitropism = 0.30f;
++      sp.noise_strength = 0.42f;
++      sp.noise_scale = 1.2f;
++      sp.segments = 12;
++      sp.seed = seed;
++      res.skeleton = generate_stems(sp);
++
++      BranchParams b1;
++      b1.order_filter = 0;
++      b1.phyllotaxis = PhyllotaxisMode::SpiralGolden;
++      b1.crown_shape = CrownShape::Umbrella;
++      b1.density = 4.0f / std::max(0.5f, H * 0.45f);
++      b1.max_children = 7;
++      b1.start_ratio = 0.25f;
++      b1.end_ratio = 0.96f;
++      b1.length_ratio = 0.48f;
++      b1.pitch_base = 0.85f;
++      b1.gravitropism = 0.55f;
++      b1.noise_strength = 0.38f;
++      b1.segments = 6;
++      b1.seed = seed + 157;
++      propagate_branches(res.skeleton, b1);
++
++      PhysicsParams pp;
++      pp.tip_radius = 0.005f;
++      pp.pipe_exponent = 2.2f;
++      pp.gravity_sag = 0.10f;
++      pp.wind_vector = float3(1.0f, 0.25f, 0.0f);
++      pp.wind_strength = 1.8f; /* Permanently wind-flagged treeline Krummholz! */
++      apply_botanical_physics(res.skeleton, pp);
++
++      mp.radial_segments = 10;
++      mp.bark_depth = H * 0.006f;
++
++      op.type = OrganType::ConiferShoot;
++      op.length = std::clamp(H * 0.09f, 0.12f, 0.25f);
++      op.needle_count = int(math::interpolate(34.0f, 14.0f, lod_factor));
++      op.needle_length = op.length * 0.34f;
++
++      fp.min_order = 1;
++      fp.start_u = 0.25f;
++      fp.density = 22.0f * f_dens;
++      fp.phototropism = 0.50f;
++      break;
++    }
++
++    case PlantSpeciesPreset::SycamoreMaple: {
++      /* Acer: true Decussate (90 deg opposite pairs) branching + palmate 5-lobe maple leaves! */
++      StemParams sp;
++      sp.mode = StemMode::SingleTrunk;
++      sp.height = H * 0.72f;
++      sp.base_radius = H * 0.042f;
++      sp.tip_radius = H * 0.010f;
++      sp.segments = 15;
++      sp.curvature = 0.07f;
++      sp.gravitropism = 0.35f;
++      sp.noise_strength = 0.18f;
++      sp.seed = seed;
++      res.skeleton = generate_stems(sp);
++
++      BranchParams b1;
++      b1.order_filter = 0;
++      b1.phyllotaxis = PhyllotaxisMode::Decussate; /* Opposite pairs at 90 deg! */
++      b1.crown_shape = CrownShape::Spherical;
++      b1.density = 1.5f / std::max(1.0f, H * 0.14f);
++      b1.max_children = 12;
++      b1.start_ratio = 0.32f;
++      b1.end_ratio = 0.96f;
++      b1.length_ratio = 0.58f;
++      b1.pitch_base = 0.95f;
++      b1.pitch_tip = 0.45f;
++      b1.gravitropism = 0.20f;
++      b1.plagiotropism = 0.20f;
++      b1.noise_strength = 0.22f;
++      b1.segments = 9;
++      b1.seed = seed + 163;
++      propagate_branches(res.skeleton, b1);
++
++      BranchParams b2 = b1;
++      b2.order_filter = 1;
++      b2.phyllotaxis = PhyllotaxisMode::Decussate;
++      b2.density = 1.6f / std::max(1.0f, H * 0.14f);
++      b2.max_children = 8;
++      b2.start_ratio = 0.25f;
++      b2.end_ratio = 0.96f;
++      b2.length_ratio = 0.50f;
++      b2.segments = 6;
++      b2.seed = seed + 167;
++      propagate_branches(res.skeleton, b2);
++
++      SpaceColonizeParams sc;
++      sc.mode = ColonizeMode::CrownVolume;
++      sc.attractor_count = int(math::interpolate(620.0f, 180.0f, lod_factor));
++      sc.crown_center = float3(0.0f, 0.0f, H * 0.64f);
++      sc.crown_radii = float3(H * 0.42f, H * 0.42f, H * 0.38f);
++      sc.influence_radius = H * 0.26f;
++      sc.kill_radius = H * 0.06f;
++      sc.step_length = H * 0.042f;
++      sc.iterations = 24;
++      sc.max_new_nodes = 1000;
++      sc.seed = seed + 173;
++      run_space_colonization(res.skeleton, sc);
++
++      PhysicsParams pp;
++      pp.tip_radius = std::max(0.004f, H * 0.0011f);
++      pp.pipe_exponent = 2.22f;
++      pp.root_flare_amp = 0.42f;
++      pp.root_flare_height = H * 0.14f;
++      pp.prune_light_threshold = 0.06f;
++      pp.gravity_sag = 0.12f;
++      apply_botanical_physics(res.skeleton, pp);
++
++      mp.radial_segments = 16;
++      mp.bark_depth = H * 0.0020f;
++      mp.buttress_lobes = 0.38f;
++
++      op.type = OrganType::LobedMaple;
++      op.length = std::clamp(H * 0.026f, 0.12f, 0.38f);
++      op.width = op.length * 1.15f;
++      op.lobe_count = 5;
++      op.lobe_depth = 0.55f;
++
++      fp.min_order = 2;
++      fp.phyllotaxis = PhyllotaxisMode::Decussate;
++      fp.density = 22.0f * f_dens * tall_dens_norm;
++      fp.phototropism = 0.72f;
++      break;
++    }
++
++    case PlantSpeciesPreset::WeepingWillow: {
++      /* Salix babylonica: riparian hygrophile with wide gnarled limbs & long cascading Euler-Bernoulli curtains! */
++      StemParams sp;
++      sp.mode = StemMode::SingleTrunk;
++      sp.height = H * 0.64f;
++      sp.base_radius = H * 0.056f;
++      sp.tip_radius = H * 0.020f;
++      sp.segments = 14;
++      sp.curvature = 0.09f;
++      sp.gravitropism = 0.45f;
++      sp.noise_strength = 0.20f;
++      sp.seed = seed;
++      res.skeleton = generate_stems(sp);
++
++      BranchParams b1;
++      b1.order_filter = 0;
++      b1.phyllotaxis = PhyllotaxisMode::SpiralGolden;
++      b1.crown_shape = CrownShape::Hemispherical;
++      b1.density = 2.4f;
++      b1.max_children = 13;
++      b1.start_ratio = 0.36f;
++      b1.end_ratio = 0.98f;
++      b1.length_ratio = 0.88f;
++      b1.pitch_base = 0.78f;
++      b1.pitch_tip = 0.34f;
++      b1.gravitropism = 0.35f;
++      b1.noise_strength = 0.22f;
++      b1.segments = 9;
++      b1.seed = seed + 179;
++      propagate_branches(res.skeleton, b1);
++
++      BranchParams b2;
++      b2.order_filter = 1;
++      b2.phyllotaxis = PhyllotaxisMode::SpiralGolden;
++      b2.density = 1.9f;
++      b2.max_children = 9;
++      b2.start_ratio = 0.22f;
++      b2.end_ratio = 0.98f;
++      b2.length_ratio = 0.56f;
++      b2.pitch_base = 0.72f;
++      b2.gravitropism = -0.10f;
++      b2.segments = 7;
++      b2.seed = seed + 181;
++      propagate_branches(res.skeleton, b2);
++
++      /* Order 3: Long dense vertical weeping willow curtains! */
++      BranchParams b3;
++      b3.order_filter = 2;
++      b3.phyllotaxis = PhyllotaxisMode::SpiralGolden;
++      b3.density = 2.4f;
++      b3.max_children = 8;
++      b3.start_ratio = 0.18f;
++      b3.end_ratio = 0.98f;
++      b3.length_ratio = 1.05f;
++      b3.pitch_base = 1.25f;
++      b3.gravitropism = -1.75f; /* Strong downward cascading weeping curtain! */
++      b3.plagiotropism = 0.0f;
++      b3.noise_strength = 0.08f;
++      b3.segments = 10;
++      b3.seed = seed + 191;
++      propagate_branches(res.skeleton, b3);
++
++      PhysicsParams pp;
++      pp.tip_radius = std::max(0.003f, H * 0.0005f);
++      pp.pipe_exponent = 2.2f;
++      pp.root_flare_amp = 0.50f;
++      pp.gravity_sag = 0.32f; /* Classic Euler-Bernoulli 1/r^4 weeping droop */
++      apply_botanical_physics(res.skeleton, pp);
++
++      mp.radial_segments = 14;
++      mp.bark_depth = H * 0.0032f;
++
++      op.type = OrganType::Broadleaf;
++      op.length = std::clamp(H * 0.032f, 0.18f, 0.44f);
++      op.width = op.length * 0.26f; /* Slender lanceolate willow leaf clusters */
++      op.serration = 0.06f;
++
++      fp.min_order = 2;
++      fp.density = 30.0f * f_dens * tall_dens_norm;
++      fp.pitch_angle = 0.45f;
++      fp.droop = 0.75f;
++      fp.phototropism = 0.22f;
++      break;
++    }
++
++    case PlantSpeciesPreset::LombardyPoplar: {
++      /* Populus nigra / Cupressus: lush columnar Flame silhouette (3-4m crown width)! */
++      StemParams sp;
++      sp.mode = StemMode::SingleTrunk;
++      sp.height = H;
++      sp.base_radius = H * 0.028f;
++      sp.tip_radius = 0.006f;
++      sp.segments = 18;
++      sp.curvature = 0.02f;
++      sp.gravitropism = 0.90f;
++      sp.noise_strength = 0.06f;
++      sp.seed = seed;
++      res.skeleton = generate_stems(sp);
++
++      BranchParams b1;
++      b1.order_filter = 0;
++      b1.phyllotaxis = PhyllotaxisMode::SpiralGolden;
++      b1.crown_shape = CrownShape::Flame;
++      b1.density = 2.6f;
++      b1.max_children = 48;
++      b1.start_ratio = 0.12f;
++      b1.end_ratio = 0.98f;
++      b1.length_ratio = 0.34f;
++      b1.pitch_base = 0.76f; /* Fastigiate ascending branches creating lush flame width */
++      b1.pitch_tip = 0.32f;
++      b1.gravitropism = 0.42f;
++      b1.plagiotropism = 0.0f;
++      b1.noise_strength = 0.12f;
++      b1.segments = 7;
++      b1.seed = seed + 193;
++      propagate_branches(res.skeleton, b1);
++
++      BranchParams b2;
++      b2.order_filter = 1;
++      b2.phyllotaxis = PhyllotaxisMode::SpiralGolden;
++      b2.density = 2.0f;
++      b2.max_children = 7;
++      b2.start_ratio = 0.20f;
++      b2.end_ratio = 0.96f;
++      b2.length_ratio = 0.48f;
++      b2.pitch_base = 0.55f;
++      b2.gravitropism = 0.35f;
++      b2.segments = 4;
++      b2.seed = seed + 197;
++      propagate_branches(res.skeleton, b2);
++
++      PhysicsParams pp;
++      pp.tip_radius = std::max(0.003f, H * 0.0007f);
++      pp.pipe_exponent = 2.15f;
++      pp.root_flare_amp = 0.35f;
++      pp.gravity_sag = 0.04f;
++      apply_botanical_physics(res.skeleton, pp);
++
++      mp.radial_segments = 14;
++      mp.bark_depth = H * 0.0020f;
++
++      op.type = OrganType::Broadleaf;
++      op.length = std::clamp(H * 0.025f, 0.14f, 0.38f);
++      op.width = op.length * 0.88f; /* Diamond-shaped poplar leaves */
++      op.serration = 0.12f;
++
++      fp.min_order = 1;
++      fp.density = 30.0f * f_dens * tall_dens_norm;
++      fp.phototropism = 0.50f;
++      break;
++    }
++
++    case PlantSpeciesPreset::FeatherPalm: {
++      /* Arecaceae: gracefully sweeping stipe + terminal golden rosette of arched pinnate fronds! */
++      StemParams sp;
++      sp.mode = StemMode::SingleTrunk;
++      sp.height = H * 0.84f;
++      sp.base_radius = H * 0.032f;
++      sp.tip_radius = H * 0.018f;
++      sp.segments = 18;
++      sp.splay_angle = 0.26f;
++      sp.curvature = -0.22f; /* Sweeping coastal palm curve */
++      sp.gravitropism = 0.42f;
++      sp.noise_strength = 0.06f;
++      sp.seed = seed;
++      res.skeleton = generate_stems(sp);
++
++      /* Terminal crown rosette of large arching palm rachises! */
++      BranchParams fronds;
++      fronds.order_filter = 0;
++      fronds.phyllotaxis = PhyllotaxisMode::SpiralGolden;
++      fronds.crown_shape = CrownShape::Cylindrical;
++      fronds.density = 160.0f / std::max(1.0f, H);
++      fronds.max_children = 16;
++      fronds.start_ratio = 0.94f;
++      fronds.end_ratio = 1.0f;
++      fronds.length_ratio = 0.42f;
++      fronds.pitch_base = 1.65f; /* Older lower fronds droop gracefully */
++      fronds.pitch_tip = 0.38f;  /* Young central spear fronds point upward */
++      fronds.gravitropism = -0.52f;
++      fronds.plagiotropism = 0.10f;
++      fronds.noise_strength = 0.06f;
++      fronds.segments = 12;
++      fronds.seed = seed + 199;
++      propagate_branches(res.skeleton, fronds);
++
++      PhysicsParams pp;
++      pp.apply_pipe_model = false;
++      pp.compute_light = true;
++      pp.gravity_sag = 0.25f;
++      apply_botanical_physics(res.skeleton, pp);
++
++      mp.radial_segments = 14;
++      mp.root_flare_amp = 0.45f;
++      mp.buttress_lobes = 0.12f;
++      mp.bark_depth = H * 0.0024f;
++      mp.bark_furrows = 0.45f; /* Horizontal ringed palm leaf scars! */
++
++      op.type = OrganType::GrassBlade;
++      op.length = std::clamp(H * 0.095f, 0.45f, 1.35f);
++      op.width = op.length * 0.075f;
++      op.arch_bend = 0.42f;
++
++      fp.min_order = 1;
++      fp.max_order = 1;
++      fp.phyllotaxis = PhyllotaxisMode::Distichous; /* Paired feather leaflets along frond rachis */
++      fp.start_u = 0.12f;
++      fp.end_u = 0.99f;
++      fp.density = 36.0f * f_dens * tall_dens_norm;
++      fp.pitch_angle = 1.05f;
++      fp.droop = 0.45f;
++      fp.phototropism = 0.25f;
++      fp.terminal_cluster = false;
++      break;
++    }
++
++    case PlantSpeciesPreset::AlpineCushion: {
++      /* Silene acaulis / Androsace: ultra-dense hemispherical nival cushion (>2900m)! */
++      StemParams sp;
++      sp.mode = StemMode::Rosette;
++      sp.count = std::clamp(int(math::interpolate(48.0f, 18.0f, lod_factor)), 14, 60);
++      sp.height = H;
++      sp.height_var = 0.18f;
++      sp.base_radius = H * 0.035f;
++      sp.tip_radius = H * 0.012f;
++      sp.spread_radius = H * 0.45f;
++      sp.splay_angle = 1.15f;
++      sp.curvature = 0.25f;
++      sp.gravitropism = 0.35f;
++      sp.noise_strength = 0.20f;
++      sp.segments = 5;
++      sp.seed = seed;
++      res.skeleton = generate_stems(sp);
++
++      mp.radial_segments = 5;
++      mp.bark_depth = 0.0f;
++
++      op.type = OrganType::FlowerBlossom;
++      op.length = std::clamp(H * 0.28f, 0.018f, 0.07f);
++      op.width = op.length * 0.65f;
++      op.petal_count = 5;
++
++      fp.min_order = 0;
++      fp.start_u = 0.55f;
++      fp.end_u = 1.0f;
++      fp.density = 28.0f * f_dens / std::max(0.12f, H);
++      fp.pitch_angle = 0.45f;
++      fp.phototropism = 0.85f;
++      break;
++    }
++  }
++
++  /* Apply tall_dens_norm cleanly to the original tree presets too (Oak/Spruce/Pine/Birch). */
++  if (species == PlantSpeciesPreset::OakBroadleaf ||
++      species == PlantSpeciesPreset::AlpineSpruce ||
++      species == PlantSpeciesPreset::ScotsPine ||
++      species == PlantSpeciesPreset::WeepingBirch)
++  {
++    fp.density *= tall_dens_norm;
 +  }
 +
 +  res.wood_mesh = mesh_botanical_skeleton(res.skeleton, mp);
 +
 +  if (generate_foliage) {
 +    Mesh *organ_mesh = generate_botanical_organ(op);
++    if (std::abs(sf - 1.0f) > 1e-5f && organ_mesh->verts_num > 0) {
++      MutableSpan<float3> ov = organ_mesh->vert_positions_for_write();
++      for (float3 &pt : ov) {
++        pt *= sf;
++      }
++      organ_mesh->tag_positions_changed();
++    }
 +    bke::GeometrySet organ_geom = bke::GeometrySet::from_mesh(organ_mesh);
-+    const FoliageInstanceData inst_data = compute_foliage_instances(
-+        res.skeleton, fp, climb_target);
++    FoliageInstanceData inst_data = compute_foliage_instances(res.skeleton, fp, climb_target);
++    if (std::abs(sf - 1.0f) > 1e-5f) {
++      for (float4x4 &m : inst_data.transforms) {
++        m[3] = float4(m.location() * sf, 1.0f);
++      }
++      for (float3 &pv : inst_data.pivots) {
++        pv *= sf;
++      }
++    }
 +    if (std::unique_ptr<bke::Instances> inst = build_foliage_instances(inst_data, organ_geom)) {
 +      res.foliage_geom = bke::GeometrySet::from_instances(std::move(inst));
++    }
++  }
++
++  /* Apply exact uniform Scale Factor to skeleton and wood mesh! */
++  if (std::abs(sf - 1.0f) > 1e-5f) {
++    for (FloraSpline &s : res.skeleton.splines) {
++      for (float3 &pt : s.positions) {
++        pt *= sf;
++      }
++      for (float &r : s.radii) {
++        r *= sf;
++      }
++      for (float &al : s.arc_lengths) {
++        al *= sf;
++      }
++    }
++    if (res.wood_mesh != nullptr && res.wood_mesh->verts_num > 0) {
++      MutableSpan<float3> wv = res.wood_mesh->vert_positions_for_write();
++      for (float3 &pt : wv) {
++        pt *= sf;
++      }
++      res.wood_mesh->tag_positions_changed();
 +    }
 +  }
 +
@@ -4667,10 +5648,10 @@ index 00000000000..1d6ce97eb28
 +}  // namespace blender::nodes::terra_flora
 diff --git a/source/blender/nodes/geometry/nodes/node_geo_terra_flora_common.hh b/source/blender/nodes/geometry/nodes/node_geo_terra_flora_common.hh
 new file mode 100644
-index 00000000000..9ab526a1e74
+index 00000000000..264cda511e8
 --- /dev/null
 +++ b/source/blender/nodes/geometry/nodes/node_geo_terra_flora_common.hh
-@@ -0,0 +1,426 @@
+@@ -0,0 +1,441 @@
 +/* SPDX-FileCopyrightText: 2026 Blender Authors
 + *
 + * SPDX-License-Identifier: GPL-2.0-or-later */
@@ -4783,7 +5764,20 @@ index 00000000000..9ab526a1e74
 +  MeadowGrass = 5,
 +  AlpineShrub = 6,
 +  ClimbingIvy = 7,
++  EuropeanBeech = 8,
++  SilverFir = 9,
++  EuropeanLarch = 10,
++  SwissStonePine = 11,
++  KrummholzPine = 12,
++  SycamoreMaple = 13,
++  WeepingWillow = 14,
++  LombardyPoplar = 15,
++  FeatherPalm = 16,
++  AlpineCushion = 17,
 +};
++
++/* True 1:1 real-world mature height (in meters) for each botanical species preset. */
++float get_species_default_height(PlantSpeciesPreset species);
 +
 +/* =========================================================================
 + * Pivot Data Structure: BotanicalSkeleton (DAG of Splines)
@@ -4988,6 +5982,7 @@ index 00000000000..9ab526a1e74
 +  float leaf_load_weight = 0.5f;
 +  float3 wind_vector = float3(0.0f);
 +  float wind_strength = 0.0f;
++  float scale_factor = 1.0f; /* Ensures scale-invariant Euler-Bernoulli deflection */
 +};
 +
 +void apply_botanical_physics(BotanicalSkeleton &skel, const PhysicsParams &p);
@@ -5094,15 +6089,16 @@ index 00000000000..9ab526a1e74
 +                                        float foliage_density,
 +                                        float lod_factor,
 +                                        int seed,
-+                                        const Mesh *climb_target = nullptr);
++                                        const Mesh *climb_target = nullptr,
++                                        float scale_factor = 1.0f);
 +
 +}  // namespace blender::nodes::terra_flora
 diff --git a/source/blender/nodes/geometry/nodes/node_geo_terra_flora_nodes.cc b/source/blender/nodes/geometry/nodes/node_geo_terra_flora_nodes.cc
 new file mode 100644
-index 00000000000..8bcd2aecc80
+index 00000000000..1629a0bc1b9
 --- /dev/null
 +++ b/source/blender/nodes/geometry/nodes/node_geo_terra_flora_nodes.cc
-@@ -0,0 +1,1138 @@
+@@ -0,0 +1,1233 @@
 +/* SPDX-FileCopyrightText: 2026 Blender Authors
 + *
 + * SPDX-License-Identifier: GPL-2.0-or-later */
@@ -5282,45 +6278,106 @@ index 00000000000..8bcd2aecc80
 +    {int(PlantSpeciesPreset::OakBroadleaf),
 +     "OAK",
 +     0,
-+     N_("Oak (Broadleaf)"),
-+     N_("Mature gnarled broadleaf tree with space-colonized crown, buttress roots, and oak leaves")},
++     N_("Oak (Quercus — 18m)"),
++     N_("Collinean broadleaf oak with space-colonized crown, buttress roots, and lobed oak leaves")},
++    {int(PlantSpeciesPreset::EuropeanBeech),
++     "BEECH",
++     0,
++     N_("European Beech (Fagus sylvatica — 24m)"),
++     N_("Montane ubac beech with smooth silvery trunk, ascending limbs, and dense planophile canopy")},
++    {int(PlantSpeciesPreset::SycamoreMaple),
++     "MAPLE",
++     0,
++     N_("Sycamore Maple (Acer — 19m)"),
++     N_("Decussate 90-degree opposite branching tree with 5-lobed palmate maple leaves")},
 +    {int(PlantSpeciesPreset::AlpineSpruce),
 +     "SPRUCE",
 +     0,
-+     N_("Alpine Spruce"),
-+     N_("Conical whorled conifer with drooping snow-shedding boughs and 3D needle shoots")},
++     N_("Alpine Spruce (Picea abies — 26m)"),
++     N_("Subalpine conical whorled spruce with snow-shedding boughs and 3D needle shoots")},
++    {int(PlantSpeciesPreset::SilverFir),
++     "SILVER_FIR",
++     0,
++     N_("Silver Fir (Abies alba — 28m)"),
++     N_("Montane ubac fir with horizontal pectinate boughs and flat-topped mature apex")},
++    {int(PlantSpeciesPreset::EuropeanLarch),
++     "LARCH",
++     0,
++     N_("European Larch (Larix decidua — 22m)"),
++     N_("Subalpine heliophile deciduous conifer with airy pyramidal crown and pendulous branchlets")},
 +    {int(PlantSpeciesPreset::ScotsPine),
 +     "PINE",
 +     0,
-+     N_("Scots Pine"),
-+     N_("High-crowned umbrella pine with twisted trunk and dense needle tufts")},
++     N_("Scots Pine (Pinus sylvestris — 18m)"),
++     N_("Dry adret umbrella pine with twisted trunk and dense upper needle tufts")},
++    {int(PlantSpeciesPreset::SwissStonePine),
++     "SWISS_PINE",
++     0,
++     N_("Swiss Stone Pine (Pinus cembra — 14m)"),
++     N_("High-subalpine gnarled candelabra pine built for heavy snow and alpine gales")},
++    {int(PlantSpeciesPreset::KrummholzPine),
++     "KRUMMHOLZ",
++     0,
++     N_("Krummholz Dwarf Pine (Pinus mugo — 2.2m)"),
++     N_("Prostrate wind-sculpted treeline shrub-pine (Korner & Paulsen treeline biome)")},
 +    {int(PlantSpeciesPreset::WeepingBirch),
 +     "BIRCH",
 +     0,
-+     N_("Weeping Birch"),
-+     N_("Slender multi-stem birch with elastically drooping pendulum twigs")},
-+    {int(PlantSpeciesPreset::WoodlandFern),
-+     "FERN",
++     N_("Weeping Birch (Betula pendula — 15m)"),
++     N_("Pioneer heliophile multi-stem birch with slender drooping pendulum twigs")},
++    {int(PlantSpeciesPreset::WeepingWillow),
++     "WILLOW",
 +     0,
-+     N_("Woodland Fern"),
-+     N_("Spiral rosette of arching fronds with distichous elliptical pinnae")},
-+    {int(PlantSpeciesPreset::MeadowGrass),
-+     "GRASS",
++     N_("Weeping Willow (Salix babylonica — 14m)"),
++     N_("Riparian hygrophile willow with long cascading Euler-Bernoulli curtain twigs")},
++    {int(PlantSpeciesPreset::LombardyPoplar),
++     "POPLAR",
 +     0,
-+     N_("Meadow Grass Tuft"),
-+     N_("Dense parabolic tuft of V-creased tapered grass ribbons")},
++     N_("Lombardy Poplar / Cypress (22m)"),
++     N_("Strict columnar flame silhouette with acute ascending fastigiate branches")},
++    {int(PlantSpeciesPreset::FeatherPalm),
++     "PALM",
++     0,
++     N_("Feather Palm (Arecaceae — 12m)"),
++     N_("Sweeping ringed stipe crowned by a golden rosette of arched pinnate fronds")},
 +    {int(PlantSpeciesPreset::AlpineShrub),
 +     "SHRUB",
 +     0,
-+     N_("Alpine Shrub"),
-+     N_("Multi-stem gnarled bush with dense sunlit broadleaf clusters")},
++     N_("Alpine Shrub (Rhododendron / Box — 1.4m)"),
++     N_("Multi-stem gnarled understory / subalpine heath shrub")},
++    {int(PlantSpeciesPreset::WoodlandFern),
++     "FERN",
++     0,
++     N_("Woodland Fern (0.95m)"),
++     N_("Sciaphile spiral rosette of arching fronds with distichous elliptical pinnae")},
++    {int(PlantSpeciesPreset::MeadowGrass),
++     "GRASS",
++     0,
++     N_("Meadow Grass Tuft (Carex — 0.55m)"),
++     N_("Dense parabolic tuft of V-creased tapered grass ribbons")},
++    {int(PlantSpeciesPreset::AlpineCushion),
++     "CUSHION",
++     0,
++     N_("Alpine Cushion Plant (Silene acaulis — 0.18m)"),
++     N_("Nival-zone (>2900m) compact hemispherical dome of dense flowering micro-stems")},
 +    {int(PlantSpeciesPreset::ClimbingIvy),
 +     "IVY",
 +     0,
-+     N_("Climbing Ivy"),
-+     N_("Space-colonized climbing vine clinging to optional Target Geometry")},
++     N_("Climbing Ivy (Hedera — 5m)"),
++     N_("Space-colonized climbing vine clinging to optional Climb Surface")},
 +    {0, nullptr, 0, nullptr, nullptr},
 +};
++
++static void add_scale_factor_socket(NodeDeclarationBuilder &b)
++{
++  b.add_input<decl::Float>("Scale Factor"_ustr)
++      .default_value(1.0f)
++      .min(0.001f)
++      .max(100.0f)
++      .description(
++          "Global world scale multiplier (1.0 = 1:1 real-world meters; plug a shared Value node "
++          "across all Terra & Flora nodes)");
++}
 +
 +/* =========================================================================
 + * 1. TERRA FLORA STEM (Initiator — Order 0)
@@ -5330,10 +6387,11 @@ index 00000000000..8bcd2aecc80
 +{
 +  b.add_input<decl::Menu>("Mode"_ustr).static_items(stem_mode_items).optional_label();
 +  b.add_input<decl::Int>("Count"_ustr).default_value(1).min(1).max(1000);
-+  b.add_input<decl::Float>("Height"_ustr).default_value(5.5f).min(0.05f).max(60.0f).subtype(PROP_DISTANCE);
-+  b.add_input<decl::Float>("Base Radius"_ustr).default_value(0.22f).min(0.001f).max(4.0f).subtype(PROP_DISTANCE);
-+  b.add_input<decl::Float>("Tip Radius"_ustr).default_value(0.015f).min(0.0005f).max(2.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Height"_ustr).default_value(14.0f).min(0.05f).max(120.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Base Radius"_ustr).default_value(0.42f).min(0.001f).max(6.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Tip Radius"_ustr).default_value(0.025f).min(0.0005f).max(2.0f).subtype(PROP_DISTANCE);
 +  b.add_input<decl::Int>("Segments"_ustr).default_value(16).min(2).max(96);
++  add_scale_factor_socket(b);
 +  b.add_input<decl::Int>("Seed"_ustr).default_value(42);
 +
 +  auto &growth = b.add_panel("Tropism & Shape"_ustr).default_closed(false);
@@ -5355,20 +6413,21 @@ index 00000000000..8bcd2aecc80
 +
 +static void flora_stem_exec(GeoNodeExecParams params)
 +{
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
 +  StemParams sp;
 +  sp.mode = params.extract_input<StemMode>("Mode"_ustr);
 +  sp.count = params.extract_input<int>("Count"_ustr);
-+  sp.height = params.extract_input<float>("Height"_ustr);
-+  sp.base_radius = params.extract_input<float>("Base Radius"_ustr);
-+  sp.tip_radius = params.extract_input<float>("Tip Radius"_ustr);
++  sp.height = params.extract_input<float>("Height"_ustr) * sf;
++  sp.base_radius = params.extract_input<float>("Base Radius"_ustr) * sf;
++  sp.tip_radius = params.extract_input<float>("Tip Radius"_ustr) * sf;
 +  sp.segments = params.extract_input<int>("Segments"_ustr);
 +  sp.seed = params.extract_input<int>("Seed"_ustr);
 +  sp.curvature = params.extract_input<float>("Curvature"_ustr);
 +  sp.gravitropism = params.extract_input<float>("Gravitropism"_ustr);
 +  sp.noise_strength = params.extract_input<float>("Noise Strength"_ustr);
-+  sp.noise_scale = params.extract_input<float>("Noise Scale"_ustr);
++  sp.noise_scale = params.extract_input<float>("Noise Scale"_ustr) / sf;
 +  sp.height_var = params.extract_input<float>("Height Variation"_ustr);
-+  sp.spread_radius = params.extract_input<float>("Spread Radius"_ustr);
++  sp.spread_radius = params.extract_input<float>("Spread Radius"_ustr) * sf;
 +  sp.splay_angle = params.extract_input<float>("Splay Angle"_ustr);
 +  sp.phototropism = params.extract_input<float>("Phototropism"_ustr);
 +  sp.phototropism_dir = params.extract_input<float3>("Light Direction"_ustr);
@@ -5397,6 +6456,7 @@ index 00000000000..8bcd2aecc80
 +  b.add_input<decl::Float>("Length Ratio"_ustr).default_value(0.48f).min(0.05f).max(1.8f);
 +  b.add_input<decl::Float>("Start Ratio"_ustr).default_value(0.28f).min(0.0f).max(0.95f).subtype(PROP_FACTOR);
 +  b.add_input<decl::Float>("End Ratio"_ustr).default_value(0.96f).min(0.05f).max(1.0f).subtype(PROP_FACTOR);
++  add_scale_factor_socket(b);
 +  b.add_input<decl::Int>("Seed"_ustr).default_value(101);
 +
 +  auto &angles = b.add_panel("Angles & Tropism"_ustr).default_closed(false);
@@ -5429,11 +6489,12 @@ index 00000000000..8bcd2aecc80
 +    return;
 +  }
 +
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
 +  BranchParams bp;
 +  bp.phyllotaxis = params.extract_input<PhyllotaxisMode>("Phyllotaxis"_ustr);
 +  bp.crown_shape = params.extract_input<CrownShape>("Crown Shape"_ustr);
 +  bp.order_filter = params.extract_input<int>("Order Filter"_ustr);
-+  bp.density = params.extract_input<float>("Density"_ustr);
++  bp.density = params.extract_input<float>("Density"_ustr) / sf;
 +  bp.max_children = params.extract_input<int>("Max Children"_ustr);
 +  bp.whorl_count = params.extract_input<int>("Whorl Count"_ustr);
 +  bp.length_ratio = params.extract_input<float>("Length Ratio"_ustr);
@@ -5451,7 +6512,7 @@ index 00000000000..8bcd2aecc80
 +  bp.upward_roll = params.extract_input<float>("Upward Roll"_ustr);
 +  bp.apical_dominance = params.extract_input<float>("Apical Dominance"_ustr);
 +  bp.prune_prob = params.extract_input<float>("Prune Probability"_ustr);
-+  bp.noise_scale = params.extract_input<float>("Noise Scale"_ustr);
++  bp.noise_scale = params.extract_input<float>("Noise Scale"_ustr) / sf;
 +  bp.phototropism = params.extract_input<float>("Phototropism"_ustr);
 +  bp.sun_dir = params.extract_input<float3>("Sun Direction"_ustr);
 +  bp.segments = params.extract_input<int>("Segments"_ustr);
@@ -5478,6 +6539,7 @@ index 00000000000..8bcd2aecc80
 +  b.add_input<decl::Float>("Kill Radius"_ustr).default_value(0.32f).min(0.01f).max(10.0f).subtype(PROP_DISTANCE);
 +  b.add_input<decl::Float>("Step Length"_ustr).default_value(0.22f).min(0.01f).max(5.0f).subtype(PROP_DISTANCE);
 +  b.add_input<decl::Int>("Iterations"_ustr).default_value(32).min(1).max(200);
++  add_scale_factor_socket(b);
 +  b.add_input<decl::Int>("Seed"_ustr).default_value(202);
 +
 +  auto &vol = b.add_panel("Crown Envelope & Surface"_ustr).default_closed(false);
@@ -5501,23 +6563,24 @@ index 00000000000..8bcd2aecc80
 +  bke::GeometrySet skel_geo = params.extract_input<bke::GeometrySet>("Skeleton"_ustr);
 +  bke::GeometrySet target_geo = params.extract_input<bke::GeometrySet>("Target Geometry"_ustr);
 +
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
 +  SpaceColonizeParams sp;
 +  sp.mode = params.extract_input<ColonizeMode>("Mode"_ustr);
 +  sp.attractor_count = params.extract_input<int>("Attractor Count"_ustr);
-+  sp.influence_radius = params.extract_input<float>("Influence Radius"_ustr);
-+  sp.kill_radius = params.extract_input<float>("Kill Radius"_ustr);
-+  sp.step_length = params.extract_input<float>("Step Length"_ustr);
++  sp.influence_radius = params.extract_input<float>("Influence Radius"_ustr) * sf;
++  sp.kill_radius = params.extract_input<float>("Kill Radius"_ustr) * sf;
++  sp.step_length = params.extract_input<float>("Step Length"_ustr) * sf;
 +  sp.iterations = params.extract_input<int>("Iterations"_ustr);
 +  sp.seed = params.extract_input<int>("Seed"_ustr);
-+  sp.crown_center = params.extract_input<float3>("Crown Center"_ustr);
-+  sp.crown_radii = params.extract_input<float3>("Crown Radii"_ustr);
++  sp.crown_center = params.extract_input<float3>("Crown Center"_ustr) * sf;
++  sp.crown_radii = params.extract_input<float3>("Crown Radii"_ustr) * sf;
 +  sp.surface_adhesion = params.extract_input<float>("Surface Adhesion"_ustr);
-+  sp.surface_offset = params.extract_input<float>("Surface Offset"_ustr);
++  sp.surface_offset = params.extract_input<float>("Surface Offset"_ustr) * sf;
 +  sp.max_new_nodes = params.extract_input<int>("Max New Nodes"_ustr);
 +  sp.tropism_strength = params.extract_input<float>("Tropism Strength"_ustr);
 +  sp.tropism_dir = params.extract_input<float3>("Tropism Direction"_ustr);
 +  sp.noise_strength = params.extract_input<float>("Noise Strength"_ustr);
-+  sp.tip_radius = params.extract_input<float>("Tip Radius"_ustr);
++  sp.tip_radius = params.extract_input<float>("Tip Radius"_ustr) * sf;
 +
 +  BotanicalSkeleton skel;
 +  if (skel_geo.has_curves()) {
@@ -5544,6 +6607,7 @@ index 00000000000..8bcd2aecc80
 +static void flora_physics_declare(NodeDeclarationBuilder &b)
 +{
 +  b.add_input<decl::Geometry>("Skeleton"_ustr).supported_type(GeometryComponent::Type::Curve);
++  add_scale_factor_socket(b);
 +
 +  auto &pipe = b.add_panel("Da Vinci Pipe Model & Root Flare"_ustr).default_closed(false);
 +  pipe.add_input<decl::Bool>("Apply Pipe Model"_ustr).default_value(true);
@@ -5585,12 +6649,14 @@ index 00000000000..8bcd2aecc80
 +    return;
 +  }
 +
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
 +  PhysicsParams pp;
 +  pp.apply_pipe_model = params.extract_input<bool>("Apply Pipe Model"_ustr);
-+  pp.tip_radius = params.extract_input<float>("Tip Radius"_ustr);
++  pp.tip_radius = params.extract_input<float>("Tip Radius"_ustr) * sf;
++  pp.min_radius = 0.0015f * sf;
 +  pp.pipe_exponent = params.extract_input<float>("Pipe Exponent"_ustr);
 +  pp.root_flare_amp = params.extract_input<float>("Root Flare"_ustr);
-+  pp.root_flare_height = params.extract_input<float>("Flare Height"_ustr);
++  pp.root_flare_height = params.extract_input<float>("Flare Height"_ustr) * sf;
 +  pp.gravity_sag = params.extract_input<float>("Gravity Sag"_ustr);
 +  pp.young_modulus = params.extract_input<float>("Wood Stiffness"_ustr);
 +  pp.wind_strength = params.extract_input<float>("Wind Strength"_ustr);
@@ -5600,6 +6666,7 @@ index 00000000000..8bcd2aecc80
 +  pp.min_prune_order = params.extract_input<int>("Min Prune Order"_ustr);
 +  pp.shadow_extinction = params.extract_input<float>("Shadow Extinction"_ustr);
 +  pp.voxel_res = params.extract_input<int>("Voxel Resolution"_ustr);
++  pp.scale_factor = sf;
 +
 +  BotanicalSkeleton skel = skeleton_from_curves(geo.get_curves()->geometry.wrap());
 +  apply_botanical_physics(skel, pp);
@@ -5622,6 +6689,7 @@ index 00000000000..8bcd2aecc80
 +      .max(1.0f)
 +      .subtype(PROP_FACTOR)
 +      .description("0.0 = Hero Close-up detail, 1.0 = Lightweight distant LOD");
++  add_scale_factor_socket(b);
 +  b.add_input<decl::Int>("Seed"_ustr).default_value(303);
 +
 +  auto &anat = b.add_panel("Close-Up Anatomy & Bark"_ustr).default_closed(false);
@@ -5653,6 +6721,7 @@ index 00000000000..8bcd2aecc80
 +    return;
 +  }
 +
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
 +  MesherParams mp;
 +  mp.profile = params.extract_input<MeshProfileMode>("Profile"_ustr);
 +  mp.radial_segments = params.extract_input<int>("Radial Segments"_ustr);
@@ -5663,14 +6732,14 @@ index 00000000000..8bcd2aecc80
 +  mp.root_flare_amp = params.extract_input<float>("Root Buttress Flare"_ustr);
 +  mp.buttress_lobes = params.extract_input<float>("Buttress Lobes"_ustr);
 +  mp.buttress_count = params.extract_input<int>("Lobe Count"_ustr);
-+  mp.bark_depth = params.extract_input<float>("Bark Depth"_ustr);
-+  mp.bark_scale = params.extract_input<float>("Bark Scale"_ustr);
-+  mp.spiral_grain = params.extract_input<float>("Spiral Grain"_ustr);
-+  mp.ribbon_width = params.extract_input<float>("Ribbon Width"_ustr);
-+  mp.ribbon_thickness = params.extract_input<float>("Ribbon Thickness"_ustr);
++  mp.bark_depth = params.extract_input<float>("Bark Depth"_ustr) * sf;
++  mp.bark_scale = params.extract_input<float>("Bark Scale"_ustr) / sf;
++  mp.spiral_grain = params.extract_input<float>("Spiral Grain"_ustr) / sf;
++  mp.ribbon_width = params.extract_input<float>("Ribbon Width"_ustr) * sf;
++  mp.ribbon_thickness = params.extract_input<float>("Ribbon Thickness"_ustr) * sf;
 +  mp.ribbon_crease = params.extract_input<float>("Ribbon Crease"_ustr);
 +  mp.ribbon_subdivs = params.extract_input<int>("Ribbon Subdivisions"_ustr);
-+  mp.root_flare_height = params.extract_input<float>("Flare Height"_ustr);
++  mp.root_flare_height = params.extract_input<float>("Flare Height"_ustr) * sf;
 +  mp.uv_v_scale = params.extract_input<float>("UV V Scale"_ustr);
 +  mp.cap_ends = params.extract_input<bool>("Cap Ends"_ustr);
 +
@@ -5691,6 +6760,7 @@ index 00000000000..8bcd2aecc80
 +  b.add_input<decl::Float>("Petiole Length"_ustr).default_value(0.025f).min(0.0f).max(0.5f).subtype(PROP_DISTANCE);
 +  b.add_input<decl::Float>("Arch Bend"_ustr).default_value(0.28f).min(-1.0f).max(1.5f);
 +  b.add_input<decl::Float>("Midrib Fold"_ustr).default_value(0.22f).min(-1.0f).max(1.0f);
++  add_scale_factor_socket(b);
 +  b.add_input<decl::Int>("Seed"_ustr).default_value(404);
 +
 +  auto &margin = b.add_panel("Margin, Lobes & Needles"_ustr).default_closed(false);
@@ -5713,11 +6783,12 @@ index 00000000000..8bcd2aecc80
 +
 +static void flora_leaf_exec(GeoNodeExecParams params)
 +{
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
 +  OrganParams op;
 +  op.type = params.extract_input<OrganType>("Organ Type"_ustr);
-+  op.length = params.extract_input<float>("Length"_ustr);
-+  op.width = params.extract_input<float>("Width"_ustr);
-+  op.petiole_length = params.extract_input<float>("Petiole Length"_ustr);
++  op.length = params.extract_input<float>("Length"_ustr) * sf;
++  op.width = params.extract_input<float>("Width"_ustr) * sf;
++  op.petiole_length = params.extract_input<float>("Petiole Length"_ustr) * sf;
 +  op.arch_bend = params.extract_input<float>("Arch Bend"_ustr);
 +  op.midrib_fold = params.extract_input<float>("Midrib Fold"_ustr);
 +  op.seed = params.extract_input<int>("Seed"_ustr);
@@ -5727,7 +6798,7 @@ index 00000000000..8bcd2aecc80
 +  op.lobe_depth = params.extract_input<float>("Lobe Depth"_ustr);
 +  op.leaflet_pairs = params.extract_input<int>("Leaflet Pairs"_ustr);
 +  op.needle_count = params.extract_input<int>("Needle Count"_ustr);
-+  op.needle_length = params.extract_input<float>("Needle Length"_ustr);
++  op.needle_length = params.extract_input<float>("Needle Length"_ustr) * sf;
 +  op.petal_count = params.extract_input<int>("Petal Count"_ustr);
 +  op.length_subdivs = params.extract_input<int>("Length Subdivisions"_ustr);
 +  op.width_subdivs = params.extract_input<int>("Width Subdivisions"_ustr);
@@ -5757,6 +6828,7 @@ index 00000000000..8bcd2aecc80
 +      .max(1.0f)
 +      .subtype(PROP_FACTOR)
 +      .description("Align leaf upper surface toward sky / sun vector");
++  add_scale_factor_socket(b);
 +  b.add_input<decl::Int>("Seed"_ustr).default_value(505);
 +
 +  auto &orient = b.add_panel("Orientation & Filtering"_ustr).default_closed(false);
@@ -5794,12 +6866,15 @@ index 00000000000..8bcd2aecc80
 +    return;
 +  }
 +
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
++
 +  /* Automatic close-up 3D broadleaf fallback if no Organ Geometry is plugged in. */
 +  if (organ_geo.is_empty()) {
 +    OrganParams default_leaf;
 +    default_leaf.type = OrganType::Broadleaf;
-+    default_leaf.length = 0.14f;
-+    default_leaf.width = 0.08f;
++    default_leaf.length = 0.14f * sf;
++    default_leaf.width = 0.08f * sf;
++    default_leaf.petiole_length = 0.025f * sf;
 +    organ_geo = bke::GeometrySet::from_mesh(generate_botanical_organ(default_leaf));
 +  }
 +
@@ -5807,7 +6882,7 @@ index 00000000000..8bcd2aecc80
 +  fp.phyllotaxis = params.extract_input<PhyllotaxisMode>("Phyllotaxis"_ustr);
 +  fp.min_order = params.extract_input<int>("Min Order"_ustr);
 +  fp.max_order = params.extract_input<int>("Max Order"_ustr);
-+  fp.density = params.extract_input<float>("Density"_ustr);
++  fp.density = params.extract_input<float>("Density"_ustr) / sf;
 +  fp.scale = params.extract_input<float>("Scale"_ustr);
 +  fp.phototropism = params.extract_input<float>("Phototropism"_ustr);
 +  fp.seed = params.extract_input<int>("Seed"_ustr);
@@ -5855,12 +6930,13 @@ index 00000000000..8bcd2aecc80
 +  b.add_input<decl::Vector>("Wind Direction"_ustr).default_value(float3(1.0f, 0.25f, 0.0f));
 +  b.add_input<decl::Float>("Wind Speed"_ustr).default_value(2.5f).min(0.0f).max(30.0f);
 +  b.add_input<decl::Float>("Gust Strength"_ustr).default_value(0.45f).min(0.0f).max(3.0f);
++  add_scale_factor_socket(b);
 +
 +  auto &tiers = b.add_panel("Hierarchical Stiffness"_ustr).default_closed(false);
 +  tiers.add_input<decl::Float>("Trunk Sway"_ustr).default_value(0.18f).min(0.0f).max(3.0f);
 +  tiers.add_input<decl::Float>("Branch Sway"_ustr).default_value(0.28f).min(0.0f).max(3.0f);
 +  tiers.add_input<decl::Float>("Leaf Flutter"_ustr).default_value(0.35f).min(0.0f).max(3.0f);
-+  tiers.add_input<decl::Float>("Height Scale"_ustr).default_value(6.0f).min(0.2f).max(50.0f).subtype(PROP_DISTANCE);
++  tiers.add_input<decl::Float>("Height Scale"_ustr).default_value(18.0f).min(0.2f).max(100.0f).subtype(PROP_DISTANCE);
 +
 +  b.add_output<decl::Geometry>("Geometry"_ustr).propagate_all_geometry();
 +}
@@ -5877,20 +6953,23 @@ index 00000000000..8bcd2aecc80
 +                                               const float trunk_sway,
 +                                               const float branch_sway,
 +                                               const float leaf_flutter,
-+                                               const float inv_height)
++                                               const float inv_height,
++                                               const float sf)
 +{
++  const float inv_sf = 1.0f / std::max(1e-3f, sf);
++  const float3 pos_1to1 = pos * inv_sf;
 +  const float h_norm = std::clamp(pos.z * inv_height, 0.0f, 2.5f);
 +  const float h_cantilever = h_norm * h_norm;
 +
 +  /* Moving spatial gust field (2D Perlin wave advected along wind direction). */
-+  const float2 gust_uv(pos.x * 0.14f - wdir.x * time * speed * 0.28f,
-+                       pos.y * 0.14f - wdir.y * time * speed * 0.28f);
++  const float2 gust_uv(pos_1to1.x * 0.14f - wdir.x * time * speed * 0.28f,
++                       pos_1to1.y * 0.14f - wdir.y * time * speed * 0.28f);
 +  const float gust = 1.0f + gust_str * (0.5f + 0.5f * noise::perlin_signed(gust_uv));
 +  const float phase_h = float(hash_val & 0xFFFF) * 0.0017f * kTwoPi;
 +
 +  /* Tier 0: Slow low-frequency primary trunk sway. */
 +  const float f0 = 0.65f + 0.22f * speed;
-+  const float sway0 = (0.35f + 0.65f * std::sin(time * f0 + pos.x * 0.12f)) * gust * trunk_sway *
++  const float sway0 = (0.35f + 0.65f * std::sin(time * f0 + pos_1to1.x * 0.12f)) * gust * trunk_sway *
 +                      h_cantilever * 0.14f * speed;
 +  const float cross0 = std::cos(time * f0 * 0.73f + 1.1f) * trunk_sway * h_cantilever * 0.035f *
 +                       speed;
@@ -5906,13 +6985,14 @@ index 00000000000..8bcd2aecc80
 +  /* Tier 2: High-frequency leaf / twig flutter. */
 +  const float fol_w = std::max(is_foliage, flora_smoothstep(1.5f, 2.5f, order));
 +  const float f2 = 6.5f + 1.4f * speed;
-+  const float flutter = std::sin(time * f2 + phase_h * 3.1f + (pos.x + pos.y) * 4.0f) *
++  const float flutter = std::sin(time * f2 + phase_h * 3.1f + (pos_1to1.x + pos_1to1.y) * 4.0f) *
 +                        leaf_flutter * fol_w * gust * 0.014f * std::min(speed, 8.0f);
 +  const float flutter_z = std::cos(time * f2 * 1.31f + phase_h * 2.3f) * leaf_flutter * fol_w *
 +                          0.010f * std::min(speed, 8.0f);
 +
-+  return wdir * (sway0 + sway1 + flutter) + wperp * (cross0 + flutter * 0.6f) +
-+         float3(0.0f, 0.0f, vert1 + flutter_z);
++  return (wdir * (sway0 + sway1 + flutter) + wperp * (cross0 + flutter * 0.6f) +
++          float3(0.0f, 0.0f, vert1 + flutter_z)) *
++         sf;
 +}
 +
 +static void flora_wind_exec(GeoNodeExecParams params)
@@ -5922,10 +7002,11 @@ index 00000000000..8bcd2aecc80
 +  const float3 wind_in = params.extract_input<float3>("Wind Direction"_ustr);
 +  const float speed = std::max(0.0f, params.extract_input<float>("Wind Speed"_ustr));
 +  const float gust = std::max(0.0f, params.extract_input<float>("Gust Strength"_ustr));
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
 +  const float trunk_sway = std::max(0.0f, params.extract_input<float>("Trunk Sway"_ustr));
 +  const float branch_sway = std::max(0.0f, params.extract_input<float>("Branch Sway"_ustr));
 +  const float leaf_flutter = std::max(0.0f, params.extract_input<float>("Leaf Flutter"_ustr));
-+  const float h_scale = std::max(0.2f, params.extract_input<float>("Height Scale"_ustr));
++  const float h_scale = std::max(0.002f, params.extract_input<float>("Height Scale"_ustr) * sf);
 +
 +  if (speed <= 1e-5f || geo.is_empty()) {
 +    params.set_output("Geometry"_ustr, std::move(geo));
@@ -5970,7 +7051,8 @@ index 00000000000..8bcd2aecc80
 +                                                     trunk_sway,
 +                                                     branch_sway,
 +                                                     leaf_flutter,
-+                                                     inv_h);
++                                                     inv_h,
++                                                     sf);
 +        }
 +      });
 +      mesh->tag_positions_changed();
@@ -6004,7 +7086,8 @@ index 00000000000..8bcd2aecc80
 +                                                               trunk_sway,
 +                                                               branch_sway,
 +                                                               leaf_flutter,
-+                                                               inv_h);
++                                                               inv_h,
++                                                               sf);
 +          xforms[i][3] = float4(loc + disp, 1.0f);
 +        }
 +      });
@@ -6037,7 +7120,8 @@ index 00000000000..8bcd2aecc80
 +                                                     trunk_sway,
 +                                                     branch_sway,
 +                                                     leaf_flutter,
-+                                                     inv_h);
++                                                     inv_h,
++                                                     sf);
 +        }
 +      });
 +      curves.tag_positions_changed();
@@ -6054,7 +7138,12 @@ index 00000000000..8bcd2aecc80
 +static void flora_plant_declare(NodeDeclarationBuilder &b)
 +{
 +  b.add_input<decl::Menu>("Species"_ustr).static_items(plant_species_items).optional_label();
-+  b.add_input<decl::Float>("Height"_ustr).default_value(7.0f).min(0.15f).max(45.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Height"_ustr)
++      .default_value(0.0f)
++      .min(0.0f)
++      .max(100.0f)
++      .subtype(PROP_DISTANCE)
++      .description("Height in real-world meters (0.0 = Auto true 1:1 botanical species height)");
 +  b.add_input<decl::Float>("Age"_ustr)
 +      .default_value(1.0f)
 +      .min(0.15f)
@@ -6063,6 +7152,7 @@ index 00000000000..8bcd2aecc80
 +      .description("Physiological plant maturity (0.2 = sapling, 1.0 = mature, 1.5 = ancient)");
 +  b.add_input<decl::Float>("Foliage Density"_ustr).default_value(1.0f).min(0.0f).max(3.0f);
 +  b.add_input<decl::Float>("LOD Factor"_ustr).default_value(0.0f).min(0.0f).max(1.0f).subtype(PROP_FACTOR);
++  add_scale_factor_socket(b);
 +  b.add_input<decl::Int>("Seed"_ustr).default_value(42);
 +  b.add_input<decl::Geometry>("Climb Surface"_ustr)
 +      .only_realized_data()
@@ -6082,12 +7172,13 @@ index 00000000000..8bcd2aecc80
 +  const float age = params.extract_input<float>("Age"_ustr);
 +  const float foliage_density = params.extract_input<float>("Foliage Density"_ustr);
 +  const float lod = params.extract_input<float>("LOD Factor"_ustr);
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
 +  const int seed = params.extract_input<int>("Seed"_ustr);
 +  bke::GeometrySet climb_geo = params.extract_input<bke::GeometrySet>("Climb Surface"_ustr);
 +  const Mesh *climb_mesh = climb_geo.has_mesh() ? climb_geo.get_mesh() : nullptr;
 +
 +  PlantPresetResult pr = generate_plant_preset(
-+      species, height, age, foliage_density, lod, seed, climb_mesh);
++      species, height, age, foliage_density, lod, seed, climb_mesh, sf);
 +
 +  bke::GeometrySet wood_geo = pr.wood_mesh ? bke::GeometrySet::from_mesh(pr.wood_mesh) :
 +                                             bke::GeometrySet();
@@ -6241,3 +7332,673 @@ index 00000000000..8bcd2aecc80
 +NOD_REGISTER_NODE(register_flora_plant)
 +
 +}  // namespace blender::nodes::node_geo_terra_flora_nodes_cc
+diff --git a/source/blender/nodes/geometry/nodes/node_geo_terra_primitives.cc b/source/blender/nodes/geometry/nodes/node_geo_terra_primitives.cc
+index b4b73a3d5f3..d5702ab81cb 100644
+--- a/source/blender/nodes/geometry/nodes/node_geo_terra_primitives.cc
++++ b/source/blender/nodes/geometry/nodes/node_geo_terra_primitives.cc
+@@ -62,6 +62,17 @@ static EnumPropertyItem mountain_bulk_items[] = {
+     {0, nullptr, 0, nullptr, nullptr},
+ };
+ 
++static void add_world_scale_socket(NodeDeclarationBuilder &b)
++{
++  b.add_input<decl::Float>("Scale Factor"_ustr)
++      .default_value(1.0f)
++      .min(0.001f)
++      .max(100.0f)
++      .description(
++          "Global world scale multiplier (1.0 = 1:1 real-world meters; plug a shared Value node "
++          "across all Terra & Flora nodes)");
++}
++
+ static void mountain_declare(NodeDeclarationBuilder &b)
+ {
+   b.add_input<decl::Geometry>("Geometry"_ustr)
+@@ -79,10 +90,11 @@ static void mountain_declare(NodeDeclarationBuilder &b)
+       .max(4096)
+       .description("Grid resolution along Y when generating a new terrain");
+   b.add_input<decl::Float>("Height"_ustr)
+-      .default_value(3.0f)
++      .default_value(140.0f)
+       .min(0.0f)
+       .subtype(PROP_DISTANCE)
+-      .description("Maximum mountain elevation");
++      .description("Maximum mountain elevation in real-world meters");
++  add_world_scale_socket(b);
+   b.add_input<decl::Float>("Scale"_ustr)
+       .default_value(3.5f)
+       .min(0.05f)
+@@ -122,12 +134,12 @@ static void mountain_declare(NodeDeclarationBuilder &b)
+ 
+   auto &bounds = b.add_panel("Bounds & Position"_ustr).default_closed(true);
+   bounds.add_input<decl::Float>("Size X"_ustr)
+-      .default_value(10.0f)
++      .default_value(500.0f)
+       .min(0.01f)
+       .subtype(PROP_DISTANCE)
+       .description("Terrain width along X");
+   bounds.add_input<decl::Float>("Size Y"_ustr)
+-      .default_value(10.0f)
++      .default_value(500.0f)
+       .min(0.01f)
+       .subtype(PROP_DISTANCE)
+       .description("Terrain length along Y");
+@@ -155,11 +167,12 @@ static void mountain_exec(GeoNodeExecParams params)
+   const auto bulk_mode = params.extract_input<MountainBulkMode>("Shape"_ustr);
+   const int res_x = params.extract_input<int>("Resolution X"_ustr);
+   const int res_y = params.extract_input<int>("Resolution Y"_ustr);
+-  const float size_x = params.extract_input<float>("Size X"_ustr);
+-  const float size_y = params.extract_input<float>("Size Y"_ustr);
+-  const float offset_x = params.extract_input<float>("Offset X"_ustr);
+-  const float offset_y = params.extract_input<float>("Offset Y"_ustr);
+-  const float height_amp = params.extract_input<float>("Height"_ustr);
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
++  const float size_x = params.extract_input<float>("Size X"_ustr) * sf;
++  const float size_y = params.extract_input<float>("Size Y"_ustr) * sf;
++  const float offset_x = params.extract_input<float>("Offset X"_ustr) * sf;
++  const float offset_y = params.extract_input<float>("Offset Y"_ustr) * sf;
++  const float height_amp = params.extract_input<float>("Height"_ustr) * sf;
+   const float feat_scale = std::max(0.01f, params.extract_input<float>("Scale"_ustr));
+   const int octaves = params.extract_input<int>("Octaves"_ustr);
+   const float roughness = params.extract_input<float>("Roughness"_ustr);
+@@ -254,15 +267,16 @@ static void plates_declare(NodeDeclarationBuilder &b)
+       .description("Optional base terrain mesh; if unconnected, generates a new terrain grid");
+   b.add_input<decl::Int>("Resolution X"_ustr).default_value(256).min(8).max(4096);
+   b.add_input<decl::Int>("Resolution Y"_ustr).default_value(256).min(8).max(4096);
+-  b.add_input<decl::Float>("Size X"_ustr).default_value(10.0f).min(0.01f).subtype(PROP_DISTANCE);
+-  b.add_input<decl::Float>("Size Y"_ustr).default_value(10.0f).min(0.01f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Size X"_ustr).default_value(500.0f).min(0.01f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Size Y"_ustr).default_value(500.0f).min(0.01f).subtype(PROP_DISTANCE);
+   b.add_input<decl::Float>("Offset X"_ustr).default_value(0.0f).subtype(PROP_DISTANCE);
+   b.add_input<decl::Float>("Offset Y"_ustr).default_value(0.0f).subtype(PROP_DISTANCE);
+-  b.add_input<decl::Float>("Height"_ustr).default_value(2.2f).min(0.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Height"_ustr).default_value(110.0f).min(0.0f).subtype(PROP_DISTANCE);
+   b.add_input<decl::Float>("Plate Scale"_ustr)
+-      .default_value(2.8f)
++      .default_value(140.0f)
+       .min(0.1f)
+       .description("Average spatial size of Voronoi tectonic plates");
++  add_world_scale_socket(b);
+   b.add_input<decl::Float>("Plate Tilt"_ustr)
+       .default_value(0.55f)
+       .min(0.0f)
+@@ -301,12 +315,13 @@ static void plates_exec(GeoNodeExecParams params)
+   GeometrySet geo = params.extract_input<GeometrySet>("Geometry"_ustr);
+   const int res_x = params.extract_input<int>("Resolution X"_ustr);
+   const int res_y = params.extract_input<int>("Resolution Y"_ustr);
+-  const float size_x = params.extract_input<float>("Size X"_ustr);
+-  const float size_y = params.extract_input<float>("Size Y"_ustr);
+-  const float offset_x = params.extract_input<float>("Offset X"_ustr);
+-  const float offset_y = params.extract_input<float>("Offset Y"_ustr);
+-  const float height_amp = params.extract_input<float>("Height"_ustr);
+-  const float plate_scale = std::max(0.05f, params.extract_input<float>("Plate Scale"_ustr));
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
++  const float size_x = params.extract_input<float>("Size X"_ustr) * sf;
++  const float size_y = params.extract_input<float>("Size Y"_ustr) * sf;
++  const float offset_x = params.extract_input<float>("Offset X"_ustr) * sf;
++  const float offset_y = params.extract_input<float>("Offset Y"_ustr) * sf;
++  const float height_amp = params.extract_input<float>("Height"_ustr) * sf;
++  const float plate_scale = std::max(0.05f * sf, params.extract_input<float>("Plate Scale"_ustr) * sf);
+   const float tilt_amp = params.extract_input<float>("Plate Tilt"_ustr);
+   const float fault_ridge = params.extract_input<float>("Fault Ridge"_ustr);
+   const float fault_width = std::max(0.005f, params.extract_input<float>("Fault Width"_ustr));
+@@ -381,16 +396,17 @@ static void dunes_declare(NodeDeclarationBuilder &b)
+   b.add_input<decl::Geometry>("Geometry"_ustr).supported_type(GeometryComponent::Type::Mesh);
+   b.add_input<decl::Int>("Resolution X"_ustr).default_value(256).min(8).max(4096);
+   b.add_input<decl::Int>("Resolution Y"_ustr).default_value(256).min(8).max(4096);
+-  b.add_input<decl::Float>("Size X"_ustr).default_value(10.0f).min(0.01f).subtype(PROP_DISTANCE);
+-  b.add_input<decl::Float>("Size Y"_ustr).default_value(10.0f).min(0.01f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Size X"_ustr).default_value(500.0f).min(0.01f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Size Y"_ustr).default_value(500.0f).min(0.01f).subtype(PROP_DISTANCE);
+   b.add_input<decl::Float>("Offset X"_ustr).default_value(0.0f).subtype(PROP_DISTANCE);
+   b.add_input<decl::Float>("Offset Y"_ustr).default_value(0.0f).subtype(PROP_DISTANCE);
+-  b.add_input<decl::Float>("Height"_ustr).default_value(0.85f).min(0.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Height"_ustr).default_value(42.0f).min(0.0f).subtype(PROP_DISTANCE);
+   b.add_input<decl::Float>("Wavelength"_ustr)
+-      .default_value(1.8f)
++      .default_value(90.0f)
+       .min(0.1f)
+       .subtype(PROP_DISTANCE)
+       .description("Spacing between successive dune crests");
++  add_world_scale_socket(b);
+   b.add_input<decl::Float>("Wind Angle"_ustr)
+       .default_value(0.35f)
+       .subtype(PROP_ANGLE)
+@@ -429,12 +445,13 @@ static void dunes_exec(GeoNodeExecParams params)
+   GeometrySet geo = params.extract_input<GeometrySet>("Geometry"_ustr);
+   const int res_x = params.extract_input<int>("Resolution X"_ustr);
+   const int res_y = params.extract_input<int>("Resolution Y"_ustr);
+-  const float size_x = params.extract_input<float>("Size X"_ustr);
+-  const float size_y = params.extract_input<float>("Size Y"_ustr);
+-  const float offset_x = params.extract_input<float>("Offset X"_ustr);
+-  const float offset_y = params.extract_input<float>("Offset Y"_ustr);
+-  const float height_amp = params.extract_input<float>("Height"_ustr);
+-  const float wavelength = std::max(0.05f, params.extract_input<float>("Wavelength"_ustr));
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
++  const float size_x = params.extract_input<float>("Size X"_ustr) * sf;
++  const float size_y = params.extract_input<float>("Size Y"_ustr) * sf;
++  const float offset_x = params.extract_input<float>("Offset X"_ustr) * sf;
++  const float offset_y = params.extract_input<float>("Offset Y"_ustr) * sf;
++  const float height_amp = params.extract_input<float>("Height"_ustr) * sf;
++  const float wavelength = std::max(0.05f * sf, params.extract_input<float>("Wavelength"_ustr) * sf);
+   const float wind_angle = params.extract_input<float>("Wind Angle"_ustr);
+   const float crest_s = std::clamp(params.extract_input<float>("Crest Asymmetry"_ustr), 0.15f, 0.95f);
+   const float sinuosity = params.extract_input<float>("Sinuosity"_ustr);
+@@ -488,7 +505,9 @@ static void dunes_exec(GeoNodeExecParams params)
+           profile = std::pow(0.5f * (1.0f - std::cos(pi_f * t)), 1.35f);
+           if (ripples > 1e-4f) {
+             const float rip_phase = u_par * inv_lambda * 14.0f +
+-                                    0.4f * perlin_noise_2d(wpos.x * 3.0f, wpos.y * 3.0f, seed + 97U);
++                                    0.4f * perlin_noise_2d(wpos.x * inv_lambda * 5.4f,
++                                                           wpos.y * inv_lambda * 5.4f,
++                                                           seed + 97U);
+             const float rip = 0.5f * (1.0f + std::sin(rip_phase * 6.2831853f));
+             profile += ripples * 0.12f * rip * std::sin(pi_f * t);
+           }
+@@ -528,16 +547,17 @@ static void canyon_declare(NodeDeclarationBuilder &b)
+   b.add_input<decl::Geometry>("Geometry"_ustr).supported_type(GeometryComponent::Type::Mesh);
+   b.add_input<decl::Int>("Resolution X"_ustr).default_value(256).min(8).max(4096);
+   b.add_input<decl::Int>("Resolution Y"_ustr).default_value(256).min(8).max(4096);
+-  b.add_input<decl::Float>("Size X"_ustr).default_value(10.0f).min(0.01f).subtype(PROP_DISTANCE);
+-  b.add_input<decl::Float>("Size Y"_ustr).default_value(10.0f).min(0.01f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Size X"_ustr).default_value(500.0f).min(0.01f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Size Y"_ustr).default_value(500.0f).min(0.01f).subtype(PROP_DISTANCE);
+   b.add_input<decl::Float>("Offset X"_ustr).default_value(0.0f).subtype(PROP_DISTANCE);
+   b.add_input<decl::Float>("Offset Y"_ustr).default_value(0.0f).subtype(PROP_DISTANCE);
+-  b.add_input<decl::Float>("Plateau Height"_ustr).default_value(2.5f).min(0.0f).subtype(PROP_DISTANCE);
+-  b.add_input<decl::Float>("Canyon Depth"_ustr).default_value(2.2f).min(0.0f).subtype(PROP_DISTANCE);
+-  b.add_input<decl::Float>("Gorge Width"_ustr).default_value(1.3f).min(0.05f).subtype(PROP_DISTANCE);
+-  b.add_input<decl::Float>("Floor Width"_ustr).default_value(0.35f).min(0.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Plateau Height"_ustr).default_value(125.0f).min(0.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Canyon Depth"_ustr).default_value(110.0f).min(0.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Gorge Width"_ustr).default_value(65.0f).min(0.05f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Floor Width"_ustr).default_value(17.5f).min(0.0f).subtype(PROP_DISTANCE);
+   b.add_input<decl::Float>("Wall Steepness"_ustr).default_value(3.5f).min(1.0f).max(12.0f);
+-  b.add_input<decl::Float>("Meander"_ustr).default_value(1.8f).min(0.0f).max(6.0f);
++  b.add_input<decl::Float>("Meander"_ustr).default_value(90.0f).min(0.0f).max(400.0f);
++  add_world_scale_socket(b);
+   b.add_input<decl::Int>("Steps"_ustr).default_value(4).min(0).max(16);
+   b.add_input<decl::Float>("Direction"_ustr).default_value(0.2f).subtype(PROP_ANGLE);
+   b.add_input<decl::Int>("Seed"_ustr).default_value(33);
+@@ -553,16 +573,17 @@ static void canyon_exec(GeoNodeExecParams params)
+   GeometrySet geo = params.extract_input<GeometrySet>("Geometry"_ustr);
+   const int res_x = params.extract_input<int>("Resolution X"_ustr);
+   const int res_y = params.extract_input<int>("Resolution Y"_ustr);
+-  const float size_x = params.extract_input<float>("Size X"_ustr);
+-  const float size_y = params.extract_input<float>("Size Y"_ustr);
+-  const float offset_x = params.extract_input<float>("Offset X"_ustr);
+-  const float offset_y = params.extract_input<float>("Offset Y"_ustr);
+-  const float plateau_h = params.extract_input<float>("Plateau Height"_ustr);
+-  const float depth = params.extract_input<float>("Canyon Depth"_ustr);
+-  const float gorge_w = std::max(0.02f, params.extract_input<float>("Gorge Width"_ustr));
+-  const float floor_w = std::max(0.0f, params.extract_input<float>("Floor Width"_ustr));
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
++  const float size_x = params.extract_input<float>("Size X"_ustr) * sf;
++  const float size_y = params.extract_input<float>("Size Y"_ustr) * sf;
++  const float offset_x = params.extract_input<float>("Offset X"_ustr) * sf;
++  const float offset_y = params.extract_input<float>("Offset Y"_ustr) * sf;
++  const float plateau_h = params.extract_input<float>("Plateau Height"_ustr) * sf;
++  const float depth = params.extract_input<float>("Canyon Depth"_ustr) * sf;
++  const float gorge_w = std::max(0.02f * sf, params.extract_input<float>("Gorge Width"_ustr) * sf);
++  const float floor_w = std::max(0.0f, params.extract_input<float>("Floor Width"_ustr) * sf);
+   const float steepness = std::max(1.0f, params.extract_input<float>("Wall Steepness"_ustr));
+-  const float meander = params.extract_input<float>("Meander"_ustr);
++  const float meander = params.extract_input<float>("Meander"_ustr) * sf;
+   const int steps = params.extract_input<int>("Steps"_ustr);
+   const float angle = params.extract_input<float>("Direction"_ustr);
+   const uint32_t seed = uint32_t(params.extract_input<int>("Seed"_ustr));
+@@ -582,6 +603,7 @@ static void canyon_exec(GeoNodeExecParams params)
+   const float2 tang(std::cos(angle), std::sin(angle));
+   const float2 norm(-tang.y, tang.x);
+ 
++  const float freq_norm = 10.0f / std::max(1e-3f, std::min(info.size_x(), info.size_y()));
+   threading::parallel_for(IndexRange(info.nx), 16, [&](const IndexRange x_range) {
+     for (const int ix : x_range) {
+       for (int iy = 0; iy < info.ny; ++iy) {
+@@ -590,9 +612,9 @@ static void canyon_exec(GeoNodeExecParams params)
+         const float s_cross = math::dot(p, norm);
+ 
+         const float spine = meander *
+-                                fbm_2d(s_along * 0.22f, 3.1f, 4, 2.0f, 0.5f, seed + 11U) +
++                                fbm_2d(s_along * 0.22f * freq_norm, 3.1f, 4, 2.0f, 0.5f, seed + 11U) +
+                             0.35f * gorge_w *
+-                                fbm_2d(p.x * 0.55f, p.y * 0.55f, 4, 2.1f, 0.5f, seed + 83U);
++                                fbm_2d(p.x * 0.55f * freq_norm, p.y * 0.55f * freq_norm, 4, 2.1f, 0.5f, seed + 83U);
+         const float dist = std::abs(s_cross - spine);
+         const float eff_d = std::max(0.0f, dist - floor_w);
+         const float dp = std::pow(eff_d, steepness);
+@@ -607,7 +629,7 @@ static void canyon_exec(GeoNodeExecParams params)
+         }
+ 
+         const float top_noise = 0.12f * plateau_h *
+-                                fbm_2d(p.x * 0.35f, p.y * 0.35f, 5, 2.05f, 0.5f, seed + 503U);
++                                fbm_2d(p.x * 0.35f * freq_norm, p.y * 0.35f * freq_norm, 5, 2.05f, 0.5f, seed + 503U);
+         const float base_elev = had_existing ? base_grid.at(ix, iy) : plateau_h + top_noise;
+         const float h = base_elev - (1.0f - wall_t) * depth;
+ 
+@@ -639,8 +661,8 @@ static void crater_declare(NodeDeclarationBuilder &b)
+   b.add_input<decl::Geometry>("Geometry"_ustr).supported_type(GeometryComponent::Type::Mesh);
+   b.add_input<decl::Int>("Resolution X"_ustr).default_value(256).min(8).max(4096);
+   b.add_input<decl::Int>("Resolution Y"_ustr).default_value(256).min(8).max(4096);
+-  b.add_input<decl::Float>("Size X"_ustr).default_value(10.0f).min(0.01f).subtype(PROP_DISTANCE);
+-  b.add_input<decl::Float>("Size Y"_ustr).default_value(10.0f).min(0.01f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Size X"_ustr).default_value(500.0f).min(0.01f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Size Y"_ustr).default_value(500.0f).min(0.01f).subtype(PROP_DISTANCE);
+   b.add_input<decl::Float>("Offset X"_ustr).default_value(0.0f).subtype(PROP_DISTANCE);
+   b.add_input<decl::Float>("Offset Y"_ustr).default_value(0.0f).subtype(PROP_DISTANCE);
+   b.add_input<decl::Int>("Crater Count"_ustr)
+@@ -648,9 +670,9 @@ static void crater_declare(NodeDeclarationBuilder &b)
+       .min(1)
+       .max(64)
+       .description("1 creates a centered hero crater; >1 scatters multi-scale impact craters");
+-  b.add_input<decl::Float>("Radius"_ustr).default_value(2.4f).min(0.05f).subtype(PROP_DISTANCE);
+-  b.add_input<decl::Float>("Depth"_ustr).default_value(1.1f).min(0.0f).subtype(PROP_DISTANCE);
+-  b.add_input<decl::Float>("Rim Height"_ustr).default_value(0.38f).min(0.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Radius"_ustr).default_value(120.0f).min(0.05f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Depth"_ustr).default_value(55.0f).min(0.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Rim Height"_ustr).default_value(19.0f).min(0.0f).subtype(PROP_DISTANCE);
+   b.add_input<decl::Float>("Floor Level"_ustr)
+       .default_value(0.3f)
+       .min(0.0f)
+@@ -658,10 +680,11 @@ static void crater_declare(NodeDeclarationBuilder &b)
+       .subtype(PROP_FACTOR)
+       .description("Flat sediment/lava fill fraction at bottom of cavity");
+   b.add_input<decl::Float>("Central Peak"_ustr)
+-      .default_value(0.25f)
++      .default_value(12.5f)
+       .min(0.0f)
+       .subtype(PROP_DISTANCE)
+       .description("Rebound central uplift peak height for complex craters");
++  add_world_scale_socket(b);
+   b.add_input<decl::Float>("Radial Noise"_ustr)
+       .default_value(0.18f)
+       .min(0.0f)
+@@ -689,16 +712,17 @@ static void crater_exec(GeoNodeExecParams params)
+   GeometrySet geo = params.extract_input<GeometrySet>("Geometry"_ustr);
+   const int res_x = params.extract_input<int>("Resolution X"_ustr);
+   const int res_y = params.extract_input<int>("Resolution Y"_ustr);
+-  const float size_x = params.extract_input<float>("Size X"_ustr);
+-  const float size_y = params.extract_input<float>("Size Y"_ustr);
+-  const float offset_x = params.extract_input<float>("Offset X"_ustr);
+-  const float offset_y = params.extract_input<float>("Offset Y"_ustr);
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
++  const float size_x = params.extract_input<float>("Size X"_ustr) * sf;
++  const float size_y = params.extract_input<float>("Size Y"_ustr) * sf;
++  const float offset_x = params.extract_input<float>("Offset X"_ustr) * sf;
++  const float offset_y = params.extract_input<float>("Offset Y"_ustr) * sf;
+   const int count = std::clamp(params.extract_input<int>("Crater Count"_ustr), 1, 64);
+-  const float radius = std::max(0.05f, params.extract_input<float>("Radius"_ustr));
+-  const float depth = params.extract_input<float>("Depth"_ustr);
+-  const float rim_h = params.extract_input<float>("Rim Height"_ustr);
++  const float radius = std::max(0.05f * sf, params.extract_input<float>("Radius"_ustr) * sf);
++  const float depth = params.extract_input<float>("Depth"_ustr) * sf;
++  const float rim_h = params.extract_input<float>("Rim Height"_ustr) * sf;
+   const float floor_lvl = std::clamp(params.extract_input<float>("Floor Level"_ustr), 0.0f, 0.95f);
+-  const float peak_h = params.extract_input<float>("Central Peak"_ustr);
++  const float peak_h = params.extract_input<float>("Central Peak"_ustr) * sf;
+   const float rad_noise = params.extract_input<float>("Radial Noise"_ustr);
+   const uint32_t seed = uint32_t(params.extract_input<int>("Seed"_ustr));
+ 
+@@ -819,8 +843,9 @@ static void volcano_declare(NodeDeclarationBuilder &b)
+   b.add_input<decl::Geometry>("Geometry"_ustr).supported_type(GeometryComponent::Type::Mesh);
+   b.add_input<decl::Int>("Resolution X"_ustr).default_value(256).min(8).max(4096);
+   b.add_input<decl::Int>("Resolution Y"_ustr).default_value(256).min(8).max(4096);
+-  b.add_input<decl::Float>("Height"_ustr).default_value(3.2f).min(0.0f).subtype(PROP_DISTANCE);
+-  b.add_input<decl::Float>("Radius"_ustr).default_value(3.8f).min(0.1f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Height"_ustr).default_value(160.0f).min(0.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Radius"_ustr).default_value(190.0f).min(0.1f).subtype(PROP_DISTANCE);
++  add_world_scale_socket(b);
+   b.add_input<decl::Float>("Flank Concavity"_ustr)
+       .default_value(1.35f)
+       .min(0.7f)
+@@ -845,8 +870,8 @@ static void volcano_declare(NodeDeclarationBuilder &b)
+   b.add_input<decl::Int>("Seed"_ustr).default_value(55);
+ 
+   auto &bounds = b.add_panel("Bounds & Position"_ustr).default_closed(true);
+-  bounds.add_input<decl::Float>("Size X"_ustr).default_value(10.0f).min(0.01f).subtype(PROP_DISTANCE);
+-  bounds.add_input<decl::Float>("Size Y"_ustr).default_value(10.0f).min(0.01f).subtype(PROP_DISTANCE);
++  bounds.add_input<decl::Float>("Size X"_ustr).default_value(500.0f).min(0.01f).subtype(PROP_DISTANCE);
++  bounds.add_input<decl::Float>("Size Y"_ustr).default_value(500.0f).min(0.01f).subtype(PROP_DISTANCE);
+   bounds.add_input<decl::Float>("Offset X"_ustr).default_value(0.0f).subtype(PROP_DISTANCE);
+   bounds.add_input<decl::Float>("Offset Y"_ustr).default_value(0.0f).subtype(PROP_DISTANCE);
+ 
+@@ -861,12 +886,13 @@ static void volcano_exec(GeoNodeExecParams params)
+   GeometrySet geo = params.extract_input<GeometrySet>("Geometry"_ustr);
+   const int res_x = params.extract_input<int>("Resolution X"_ustr);
+   const int res_y = params.extract_input<int>("Resolution Y"_ustr);
+-  const float size_x = params.extract_input<float>("Size X"_ustr);
+-  const float size_y = params.extract_input<float>("Size Y"_ustr);
+-  const float offset_x = params.extract_input<float>("Offset X"_ustr);
+-  const float offset_y = params.extract_input<float>("Offset Y"_ustr);
+-  const float height_amp = params.extract_input<float>("Height"_ustr);
+-  const float radius = std::max(0.05f, params.extract_input<float>("Radius"_ustr));
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
++  const float size_x = params.extract_input<float>("Size X"_ustr) * sf;
++  const float size_y = params.extract_input<float>("Size Y"_ustr) * sf;
++  const float offset_x = params.extract_input<float>("Offset X"_ustr) * sf;
++  const float offset_y = params.extract_input<float>("Offset Y"_ustr) * sf;
++  const float height_amp = params.extract_input<float>("Height"_ustr) * sf;
++  const float radius = std::max(0.05f * sf, params.extract_input<float>("Radius"_ustr) * sf);
+   const float p_exp = std::clamp(params.extract_input<float>("Flank Concavity"_ustr), 0.7f, 2.5f);
+   const float cal_frac = std::clamp(params.extract_input<float>("Caldera Radius"_ustr), 0.02f, 0.6f);
+   const float cal_depth = std::clamp(params.extract_input<float>("Caldera Depth"_ustr), 0.0f, 0.9f);
+@@ -972,16 +998,17 @@ static void island_declare(NodeDeclarationBuilder &b)
+   b.add_input<decl::Menu>("Mode"_ustr).static_items(island_mode_items).optional_label();
+   b.add_input<decl::Int>("Resolution X"_ustr).default_value(256).min(8).max(4096);
+   b.add_input<decl::Int>("Resolution Y"_ustr).default_value(256).min(8).max(4096);
+-  b.add_input<decl::Float>("Height"_ustr).default_value(2.2f).min(0.0f).subtype(PROP_DISTANCE);
+-  b.add_input<decl::Float>("Ocean Depth"_ustr).default_value(0.8f).min(0.0f).subtype(PROP_DISTANCE);
+-  b.add_input<decl::Float>("Coast Radius"_ustr).default_value(3.2f).min(0.1f).subtype(PROP_DISTANCE);
+-  b.add_input<decl::Float>("Shelf Width"_ustr).default_value(0.9f).min(0.05f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Height"_ustr).default_value(110.0f).min(0.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Ocean Depth"_ustr).default_value(40.0f).min(0.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Coast Radius"_ustr).default_value(160.0f).min(0.1f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Shelf Width"_ustr).default_value(45.0f).min(0.05f).subtype(PROP_DISTANCE);
+   b.add_input<decl::Float>("Coastline Noise"_ustr).default_value(0.45f).min(0.0f).max(1.5f);
++  add_world_scale_socket(b);
+   b.add_input<decl::Int>("Seed"_ustr).default_value(123);
+ 
+   auto &bounds = b.add_panel("Bounds & Position"_ustr).default_closed(true);
+-  bounds.add_input<decl::Float>("Size X"_ustr).default_value(10.0f).min(0.01f).subtype(PROP_DISTANCE);
+-  bounds.add_input<decl::Float>("Size Y"_ustr).default_value(10.0f).min(0.01f).subtype(PROP_DISTANCE);
++  bounds.add_input<decl::Float>("Size X"_ustr).default_value(500.0f).min(0.01f).subtype(PROP_DISTANCE);
++  bounds.add_input<decl::Float>("Size Y"_ustr).default_value(500.0f).min(0.01f).subtype(PROP_DISTANCE);
+   bounds.add_input<decl::Float>("Offset X"_ustr).default_value(0.0f).subtype(PROP_DISTANCE);
+   bounds.add_input<decl::Float>("Offset Y"_ustr).default_value(0.0f).subtype(PROP_DISTANCE);
+ 
+@@ -997,14 +1024,15 @@ static void island_exec(GeoNodeExecParams params)
+   const auto mode = params.extract_input<IslandMode>("Mode"_ustr);
+   const int res_x = params.extract_input<int>("Resolution X"_ustr);
+   const int res_y = params.extract_input<int>("Resolution Y"_ustr);
+-  const float size_x = params.extract_input<float>("Size X"_ustr);
+-  const float size_y = params.extract_input<float>("Size Y"_ustr);
+-  const float offset_x = params.extract_input<float>("Offset X"_ustr);
+-  const float offset_y = params.extract_input<float>("Offset Y"_ustr);
+-  const float height_amp = params.extract_input<float>("Height"_ustr);
+-  const float ocean_depth = params.extract_input<float>("Ocean Depth"_ustr);
+-  const float coast_r = std::max(0.05f, params.extract_input<float>("Coast Radius"_ustr));
+-  const float shelf_w = std::max(0.05f, params.extract_input<float>("Shelf Width"_ustr));
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
++  const float size_x = params.extract_input<float>("Size X"_ustr) * sf;
++  const float size_y = params.extract_input<float>("Size Y"_ustr) * sf;
++  const float offset_x = params.extract_input<float>("Offset X"_ustr) * sf;
++  const float offset_y = params.extract_input<float>("Offset Y"_ustr) * sf;
++  const float height_amp = params.extract_input<float>("Height"_ustr) * sf;
++  const float ocean_depth = params.extract_input<float>("Ocean Depth"_ustr) * sf;
++  const float coast_r = std::max(0.05f * sf, params.extract_input<float>("Coast Radius"_ustr) * sf);
++  const float shelf_w = std::max(0.05f * sf, params.extract_input<float>("Shelf Width"_ustr) * sf);
+   const float coast_noise = std::max(0.0f, params.extract_input<float>("Coastline Noise"_ustr));
+   const uint32_t seed = uint32_t(params.extract_input<int>("Seed"_ustr));
+ 
+diff --git a/source/blender/nodes/geometry/nodes/node_geo_terra_scatter.cc b/source/blender/nodes/geometry/nodes/node_geo_terra_scatter.cc
+index 1c121d1c3ed..528dd74a714 100644
+--- a/source/blender/nodes/geometry/nodes/node_geo_terra_scatter.cc
++++ b/source/blender/nodes/geometry/nodes/node_geo_terra_scatter.cc
+@@ -533,14 +533,26 @@ static Mesh *create_bush_mesh(const float radius,
+  * 1. TERRA ROCK GENERATOR (Procedural Angular Boulders & Stones)
+  * ========================================================================= */
+ 
++static void add_scatter_scale_factor(NodeDeclarationBuilder &b)
++{
++  b.add_input<decl::Float>("Scale Factor"_ustr)
++      .default_value(1.0f)
++      .min(0.001f)
++      .max(100.0f)
++      .description(
++          "Global world scale multiplier (1.0 = 1:1 real-world meters; plug a shared Value node "
++          "across all Terra & Flora nodes)");
++}
++
+ static void rock_generator_declare(NodeDeclarationBuilder &b)
+ {
+-  b.add_input<decl::Float>("Radius"_ustr).default_value(0.18f).min(0.01f).max(100.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Radius"_ustr).default_value(1.2f).min(0.01f).max(100.0f).subtype(PROP_DISTANCE);
+   b.add_input<decl::Int>("Subdivisions"_ustr).default_value(3).min(1).max(5);
+   b.add_input<decl::Float>("Flatness"_ustr).default_value(0.35f).min(0.0f).max(0.9f).subtype(PROP_FACTOR);
+   b.add_input<decl::Float>("Distortion"_ustr).default_value(0.45f).min(0.0f).max(2.0f);
+   b.add_input<decl::Float>("Chipping"_ustr).default_value(0.55f).min(0.0f).max(1.0f).subtype(PROP_FACTOR);
+   b.add_input<decl::Bool>("Flat Shaded"_ustr).default_value(false);
++  add_scatter_scale_factor(b);
+   b.add_input<decl::Int>("Seed"_ustr).default_value(42);
+ 
+   b.add_output<decl::Geometry>("Geometry"_ustr);
+@@ -548,7 +560,8 @@ static void rock_generator_declare(NodeDeclarationBuilder &b)
+ 
+ static void rock_generator_exec(GeoNodeExecParams params)
+ {
+-  const float radius = params.extract_input<float>("Radius"_ustr);
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
++  const float radius = params.extract_input<float>("Radius"_ustr) * sf;
+   const int subdivisions = params.extract_input<int>("Subdivisions"_ustr);
+   const float flatness = params.extract_input<float>("Flatness"_ustr);
+   const float distortion = params.extract_input<float>("Distortion"_ustr);
+@@ -569,10 +582,11 @@ static void rock_generator_exec(GeoNodeExecParams params)
+ static void tree_generator_declare(NodeDeclarationBuilder &b)
+ {
+   b.add_input<decl::Menu>("Style"_ustr).static_items(tree_style_items).optional_label();
+-  b.add_input<decl::Float>("Height"_ustr).default_value(0.45f).min(0.05f).max(50.0f).subtype(PROP_DISTANCE);
+-  b.add_input<decl::Float>("Trunk Radius"_ustr).default_value(0.025f).min(0.002f).max(5.0f).subtype(PROP_DISTANCE);
+-  b.add_input<decl::Float>("Crown Radius"_ustr).default_value(0.16f).min(0.01f).max(20.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Height"_ustr).default_value(16.0f).min(0.05f).max(100.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Trunk Radius"_ustr).default_value(0.42f).min(0.002f).max(10.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Crown Radius"_ustr).default_value(4.2f).min(0.01f).max(40.0f).subtype(PROP_DISTANCE);
+   b.add_input<decl::Int>("Tiers"_ustr).default_value(4).min(2).max(10);
++  add_scatter_scale_factor(b);
+   b.add_input<decl::Int>("Seed"_ustr).default_value(17);
+ 
+   b.add_output<decl::Geometry>("Geometry"_ustr);
+@@ -580,10 +594,11 @@ static void tree_generator_declare(NodeDeclarationBuilder &b)
+ 
+ static void tree_generator_exec(GeoNodeExecParams params)
+ {
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
+   const auto style = params.extract_input<TreeStyle>("Style"_ustr);
+-  const float height = params.extract_input<float>("Height"_ustr);
+-  const float trunk_radius = params.extract_input<float>("Trunk Radius"_ustr);
+-  const float crown_radius = params.extract_input<float>("Crown Radius"_ustr);
++  const float height = params.extract_input<float>("Height"_ustr) * sf;
++  const float trunk_radius = params.extract_input<float>("Trunk Radius"_ustr) * sf;
++  const float crown_radius = params.extract_input<float>("Crown Radius"_ustr) * sf;
+   const int tiers = params.extract_input<int>("Tiers"_ustr);
+   const int seed = params.extract_input<int>("Seed"_ustr);
+ 
+@@ -598,9 +613,10 @@ static void tree_generator_exec(GeoNodeExecParams params)
+ 
+ static void bush_generator_declare(NodeDeclarationBuilder &b)
+ {
+-  b.add_input<decl::Float>("Radius"_ustr).default_value(0.12f).min(0.01f).max(10.0f).subtype(PROP_DISTANCE);
+-  b.add_input<decl::Float>("Height"_ustr).default_value(0.10f).min(0.01f).max(10.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Radius"_ustr).default_value(1.2f).min(0.01f).max(20.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Height"_ustr).default_value(1.0f).min(0.01f).max(20.0f).subtype(PROP_DISTANCE);
+   b.add_input<decl::Int>("Clusters"_ustr).default_value(6).min(3).max(12);
++  add_scatter_scale_factor(b);
+   b.add_input<decl::Int>("Seed"_ustr).default_value(23);
+ 
+   b.add_output<decl::Geometry>("Geometry"_ustr);
+@@ -608,8 +624,9 @@ static void bush_generator_declare(NodeDeclarationBuilder &b)
+ 
+ static void bush_generator_exec(GeoNodeExecParams params)
+ {
+-  const float radius = params.extract_input<float>("Radius"_ustr);
+-  const float height = params.extract_input<float>("Height"_ustr);
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
++  const float radius = params.extract_input<float>("Radius"_ustr) * sf;
++  const float height = params.extract_input<float>("Height"_ustr) * sf;
+   const int clusters = params.extract_input<int>("Clusters"_ustr);
+   const int seed = params.extract_input<int>("Seed"_ustr);
+ 
+@@ -659,6 +676,7 @@ static void terrain_scatter_declare(NodeDeclarationBuilder &b)
+       .default_value(true)
+       .description("Include the base Terrain mesh in the Geometry output alongside scattered instances");
+   b.add_input<decl::Int>("Count"_ustr).default_value(600).min(1).max(200000);
++  add_scatter_scale_factor(b);
+   b.add_input<decl::Int>("Seed"_ustr).default_value(101);
+ 
+   auto &rules = b.add_panel("Height & Slope"_ustr).default_closed(false);
+@@ -716,13 +734,13 @@ static void terrain_scatter_declare(NodeDeclarationBuilder &b)
+ 
+   auto &xform = b.add_panel("Transform & Spacing"_ustr).default_closed(true);
+   xform.add_input<decl::Float>("Min Spacing"_ustr)
+-      .default_value(0.12f)
++      .default_value(5.0f)
+       .min(0.0f)
+-      .max(100.0f)
++      .max(200.0f)
+       .subtype(PROP_DISTANCE)
+       .description("Minimum horizontal distance between scattered instances");
+   xform.add_input<decl::Float>("Embed Depth"_ustr)
+-      .default_value(0.02f)
++      .default_value(0.20f)
+       .min(0.0f)
+       .max(10.0f)
+       .subtype(PROP_DISTANCE)
+@@ -763,9 +781,9 @@ static void terrain_scatter_declare(NodeDeclarationBuilder &b)
+       .subtype(PROP_FACTOR)
+       .description("Overlap between real instances fading out and canopy displacement fading in (prevents bald transition seam)");
+   lod.add_input<decl::Float>("Tree Height"_ustr)
+-      .default_value(0.12f)
++      .default_value(14.0f)
+       .min(0.0f)
+-      .max(20.0f)
++      .max(100.0f)
+       .subtype(PROP_DISTANCE)
+       .description("Maximum vertical displacement height of simulated horizon canopy crowns");
+   lod.add_input<decl::Float>("Crown Scale"_ustr)
+@@ -793,21 +811,22 @@ static void terrain_scatter_exec(GeoNodeExecParams params)
+   const auto scatter_mode = params.extract_input<TerraScatterMode>("Mode"_ustr);
+   const bool join_terrain = params.extract_input<bool>("Join Terrain"_ustr);
+ 
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
+   const int target_count = params.extract_input<int>("Count"_ustr);
+   const float min_slope_rad = params.extract_input<float>("Min Slope"_ustr);
+   const float max_slope_rad = std::max(min_slope_rad, params.extract_input<float>("Max Slope"_ustr));
+   const float slope_falloff = std::max(0.0f, params.extract_input<float>("Slope Falloff"_ustr));
+-  const float min_alt = params.extract_input<float>("Min Elevation"_ustr);
+-  const float max_alt = std::max(min_alt, params.extract_input<float>("Max Elevation"_ustr));
+-  const float height_falloff = std::max(0.0f, params.extract_input<float>("Height Falloff"_ustr));
++  const float min_alt = params.extract_input<float>("Min Elevation"_ustr) * sf;
++  const float max_alt = std::max(min_alt, params.extract_input<float>("Max Elevation"_ustr) * sf);
++  const float height_falloff = std::max(0.0f, params.extract_input<float>("Height Falloff"_ustr) * sf);
+   const Field<float> density_field = params.extract_input<Field<float>>("Density Mask"_ustr);
+   const Field<float> exclude_field = params.extract_input<Field<float>>("Exclude Mask"_ustr);
+   const float avoid_water = std::clamp(params.extract_input<float>("Avoid Water & Rivers"_ustr), 0.0f, 1.0f);
+   const float avoid_snow = std::clamp(params.extract_input<float>("Avoid Snow"_ustr), 0.0f, 1.0f);
+   const float random_density = std::clamp(params.extract_input<float>("Random Density"_ustr), 0.0f, 1.0f);
+   const float talus_affinity = params.extract_input<float>("Talus Affinity"_ustr);
+-  const float min_spacing = params.extract_input<float>("Min Spacing"_ustr);
+-  const float embed_depth = params.extract_input<float>("Embed Depth"_ustr);
++  const float min_spacing = params.extract_input<float>("Min Spacing"_ustr) * sf;
++  const float embed_depth = params.extract_input<float>("Embed Depth"_ustr) * sf;
+   const float scale_min = params.extract_input<float>("Scale Min"_ustr);
+   const float scale_max = std::max(scale_min, params.extract_input<float>("Scale Max"_ustr));
+   const Field<float> scale_field = params.extract_input<Field<float>>("Scale Mask"_ustr);
+@@ -818,7 +837,7 @@ static void terrain_scatter_exec(GeoNodeExecParams params)
+   const bool auto_tile_lod = params.extract_input<bool>("Auto Tile LOD"_ustr);
+   const float lod_fade_dist = std::max(0.05f, params.extract_input<float>("LOD Fade Distance"_ustr));
+   const float lod_overlap = std::clamp(params.extract_input<float>("LOD Overlap"_ustr), 0.0f, 0.8f);
+-  const float tree_h = std::max(0.0f, params.extract_input<float>("Tree Height"_ustr));
++  const float tree_h = std::max(0.0f, params.extract_input<float>("Tree Height"_ustr) * sf);
+   const float crown_scale = std::max(1.0f, params.extract_input<float>("Crown Scale"_ustr));
+   const float clumping = std::clamp(params.extract_input<float>("Clumping"_ustr), 0.0f, 1.0f);
+ 
+@@ -1301,7 +1320,7 @@ static void terrain_scatter_exec(GeoNodeExecParams params)
+ static void micro_details_declare(NodeDeclarationBuilder &b)
+ {
+   b.add_input<decl::Geometry>("Geometry"_ustr).supported_type(GeometryComponent::Type::Mesh);
+-  b.add_input<decl::Float>("Strength"_ustr).default_value(0.04f).min(0.0f).max(10.0f).subtype(PROP_DISTANCE);
++  b.add_input<decl::Float>("Strength"_ustr).default_value(1.8f).min(0.0f).max(100.0f).subtype(PROP_DISTANCE);
+   b.add_input<decl::Float>("Roughness"_ustr).default_value(0.55f).min(0.0f).max(1.0f).subtype(PROP_FACTOR);
+   b.add_input<decl::Float>("Frequency"_ustr).default_value(12.0f).min(1.0f).max(128.0f);
+   b.add_input<decl::Float>("Slope Mask"_ustr)
+@@ -1310,6 +1329,7 @@ static void micro_details_declare(NodeDeclarationBuilder &b)
+       .max(1.0f)
+       .subtype(PROP_FACTOR)
+       .description("Confines micro-crags to exposed slopes while keeping flat valleys smooth");
++  add_scatter_scale_factor(b);
+   b.add_input<decl::Int>("Seed"_ustr).default_value(88);
+ 
+   b.add_output<decl::Geometry>("Geometry"_ustr).propagate_all_geometry();
+@@ -1318,7 +1338,8 @@ static void micro_details_declare(NodeDeclarationBuilder &b)
+ static void micro_details_exec(GeoNodeExecParams params)
+ {
+   bke::GeometrySet geom = params.extract_input<bke::GeometrySet>("Geometry"_ustr);
+-  const float strength = params.extract_input<float>("Strength"_ustr);
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
++  const float strength = params.extract_input<float>("Strength"_ustr) * sf;
+   const float roughness = std::clamp(params.extract_input<float>("Roughness"_ustr), 0.0f, 1.0f);
+   const float freq = std::max(0.1f, params.extract_input<float>("Frequency"_ustr));
+   const float slope_mask = std::clamp(params.extract_input<float>("Slope Mask"_ustr), 0.0f, 1.0f);
+@@ -1442,9 +1463,9 @@ static void canopy_displace_declare(NodeDeclarationBuilder &b)
+ {
+   b.add_input<decl::Geometry>("Geometry"_ustr).supported_type(GeometryComponent::Type::Mesh);
+   b.add_input<decl::Float>("Tree Height"_ustr)
+-      .default_value(0.12f)
++      .default_value(14.0f)
+       .min(0.0f)
+-      .max(20.0f)
++      .max(100.0f)
+       .subtype(PROP_DISTANCE)
+       .description("Maximum vertical displacement height of simulated tree crowns");
+   b.add_input<decl::Float>("Crown Scale"_ustr)
+@@ -1458,6 +1479,7 @@ static void canopy_displace_declare(NodeDeclarationBuilder &b)
+       .max(1.0f)
+       .subtype(PROP_FACTOR)
+       .description("Natural forest stand clumping vs uniform coverage");
++  add_scatter_scale_factor(b);
+   b.add_input<decl::Int>("Seed"_ustr).default_value(303);
+ 
+   auto &rules = b.add_panel("Height & Slope"_ustr).default_closed(false);
+@@ -1484,15 +1506,16 @@ static void canopy_displace_declare(NodeDeclarationBuilder &b)
+ static void canopy_displace_exec(GeoNodeExecParams params)
+ {
+   bke::GeometrySet geom = params.extract_input<bke::GeometrySet>("Geometry"_ustr);
+-  const float tree_h = std::max(0.0f, params.extract_input<float>("Tree Height"_ustr));
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
++  const float tree_h = std::max(0.0f, params.extract_input<float>("Tree Height"_ustr) * sf);
+   const float crown_scale = std::max(1.0f, params.extract_input<float>("Crown Scale"_ustr));
+   const float clumping = std::clamp(params.extract_input<float>("Clumping"_ustr), 0.0f, 1.0f);
+   const float min_slope = params.extract_input<float>("Min Slope"_ustr);
+   const float max_slope = std::max(min_slope, params.extract_input<float>("Max Slope"_ustr));
+   const float slope_falloff = std::max(0.0f, params.extract_input<float>("Slope Falloff"_ustr));
+-  const float min_alt = params.extract_input<float>("Min Elevation"_ustr);
+-  const float max_alt = std::max(min_alt, params.extract_input<float>("Max Elevation"_ustr));
+-  const float height_falloff = std::max(0.0f, params.extract_input<float>("Height Falloff"_ustr));
++  const float min_alt = params.extract_input<float>("Min Elevation"_ustr) * sf;
++  const float max_alt = std::max(min_alt, params.extract_input<float>("Max Elevation"_ustr) * sf);
++  const float height_falloff = std::max(0.0f, params.extract_input<float>("Height Falloff"_ustr) * sf);
+   const Field<float> density_field = params.extract_input<Field<float>>("Density Mask"_ustr);
+   const Field<float> exclude_field = params.extract_input<Field<float>>("Exclude Mask"_ustr);
+   const float avoid_water = std::clamp(params.extract_input<float>("Avoid Water & Rivers"_ustr), 0.0f, 1.0f);
+diff --git a/source/blender/nodes/geometry/nodes/node_geo_terra_tiling.cc b/source/blender/nodes/geometry/nodes/node_geo_terra_tiling.cc
+index 93bdd955f52..7c0c9fd2108 100644
+--- a/source/blender/nodes/geometry/nodes/node_geo_terra_tiling.cc
++++ b/source/blender/nodes/geometry/nodes/node_geo_terra_tiling.cc
+@@ -199,11 +199,16 @@ static void horizon_extend_declare(NodeDeclarationBuilder &b)
+       .max(1024)
+       .description("Hero Tile vertex resolution when Geometry is unconnected (Base Grid mode)");
+   grid_panel.add_input<decl::Float>("Tile Size"_ustr)
+-      .default_value(10.0f)
++      .default_value(500.0f)
+       .min(0.1f)
+-      .max(10000.0f)
++      .max(50000.0f)
+       .subtype(PROP_DISTANCE)
+       .description("Hero Tile world width/length when Geometry is unconnected (Base Grid mode)");
++  grid_panel.add_input<decl::Float>("Scale Factor"_ustr)
++      .default_value(1.0f)
++      .min(0.001f)
++      .max(100.0f)
++      .description("Global world scale multiplier (1.0 = 1:1 real-world meters)");
+   grid_panel.add_input<decl::Int>("Max Grid Resolution"_ustr)
+       .default_value(2048)
+       .min(64)
+@@ -999,7 +1004,8 @@ static void horizon_extend_exec(GeoNodeExecParams params)
+   const uint32_t seed = uint32_t(params.extract_input<int>("Seed"_ustr));
+ 
+   const int tile_res = std::clamp(params.extract_input<int>("Tile Resolution"_ustr), 16, 1024);
+-  const float tile_size = std::max(0.1f, params.extract_input<float>("Tile Size"_ustr));
++  const float sf = std::clamp(params.extract_input<float>("Scale Factor"_ustr), 0.001f, 100.0f);
++  const float tile_size = std::max(0.01f, params.extract_input<float>("Tile Size"_ustr) * sf);
+   const int max_grid_res = std::clamp(params.extract_input<int>("Max Grid Resolution"_ustr), 64, 4096);
+ 
+   const float lod_start = std::clamp(params.extract_input<float>("LOD Start"_ustr), 0.1f, 2.0f);

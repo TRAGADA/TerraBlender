@@ -106,7 +106,7 @@ def test_shader_terra_attributes():
     nt = mat.node_tree
     bsdf = nt.nodes.get("Principled BSDF")
     ta = nt.nodes.new("ShaderNodeTerraAttributes")
-    assert len(ta.outputs) == 18, f"Expected 18 outputs, got {len(ta.outputs)}"
+    assert len(ta.outputs) == 20, f"Expected 20 outputs, got {len(ta.outputs)}"
     nt.links.new(ta.outputs["Color"], bsdf.inputs["Base Color"])
     nt.links.new(ta.outputs["Landslide"], bsdf.inputs["Roughness"])
     obj.data.materials.append(mat)
@@ -117,7 +117,7 @@ def test_shader_terra_attributes():
     ng.links.new(sm.outputs["Geometry"], out_node.inputs["Geometry"])
 
     eval_mesh(obj)
-    print("  [OK] ShaderNodeTerraAttributes verified (18 outputs wired to Principled BSDF)")
+    print("  [OK] ShaderNodeTerraAttributes verified (20 outputs wired to Principled BSDF)")
 
 
 def test_landslide_and_inflate():
@@ -161,7 +161,7 @@ def test_erosion2_stability():
         clear_scene()
         obj, ng, out_node = create_gn_obj("ErosionStability")
         res = 128
-        cell_size = 10.0 / float(res - 1)
+        cell_size = 500.0 / float(res - 1)
         m = ng.nodes.new("GeometryNodeTerraMountain")
         m.inputs["Resolution X"].default_value = res
         m.inputs["Resolution Y"].default_value = res
@@ -182,7 +182,7 @@ def test_erosion2_stability():
         zs = coords[2::3]
         assert all(math.isfinite(z) for z in zs), f"Non-finite Z in {solver}!"
         z_min, z_max = min(zs), max(zs)
-        assert -1.0 <= z_min and z_max <= 4.0, f"Runaway Z in {solver}: [{z_min}, {z_max}]"
+        assert -25.0 <= z_min and z_max <= 220.0, f"Runaway Z in {solver}: [{z_min}, {z_max}]"
         max_spike = 0.0
         for ix in range(1, res - 1):
             base = ix * res
